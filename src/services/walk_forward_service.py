@@ -14,6 +14,7 @@ import logging
 import os
 import tempfile
 import time
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
@@ -27,7 +28,7 @@ ARTIFACT_DIR = (
 MAX_ARTIFACT_AGE_S = 8 * 86400
 HISTORY_PERIOD = "5y"
 BENCHMARK = "SPY"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _artifact_path(strategy_id: str, directory: Path) -> Optional[Path]:
@@ -72,6 +73,12 @@ async def compute(
             bench = spy["Close"] if "Close" in spy else spy["close"]
 
     report = walk_forward_report(data, rule, benchmark=bench, costs=costs)
+    last_sessions = [df.index[-1].date() for df in data.values()]
+    if bench is not None:
+        last_sessions.append(bench.index[-1].date())
+    if last_sessions:
+        report["oldest_input_end"] = min(last_sessions).isoformat()
+        report["newest_input_end"] = max(last_sessions).isoformat()
     report["missing_tickers"] = missing
     report["computed_at"] = time.time()
     report["schema_version"] = SCHEMA_VERSION
@@ -119,11 +126,25 @@ def load(
     computed_at = report.get("computed_at")
     if not isinstance(computed_at, (int, float)):
         return None
-    age = (time.time() if now is None else now) - computed_at
-    if age < 0 or age > max_age_s:
+    checked_at = time.time() if now is None else now
+    age = checked_at - computed_at
+    if not 0 <= age <= max_age_s:
         return None
     evidence = report.get("evidence")
     if not isinstance(evidence, dict) or not evidence.get("grade"):
         return None
+    if evidence["grade"] != "NO_BACKTEST":
+        try:
+            oldest = date.fromisoformat(report["oldest_input_end"])
+            newest = date.fromisoformat(report["newest_input_end"])
+            as_of = date.fromisoformat(report["as_of"])
+            produced = datetime.fromtimestamp(computed_at, timezone.utc).date()
+            today = datetime.fromtimestamp(checked_at, timezone.utc).date()
+        except (KeyError, ValueError, TypeError, OverflowError, OSError):
+            return None
+        if not oldest <= as_of <= newest <= produced:
+            return None
+        if (today - oldest).days * 86400 > max_age_s:
+            return None
     report["age_s"] = round(age, 1)
     return report

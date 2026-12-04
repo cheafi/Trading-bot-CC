@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
@@ -45,11 +46,14 @@ class FakeMDS:
 
 
 def _report(**over):
+    today = datetime.now(timezone.utc).date().isoformat()
     rep = {
         "strategy_id": SID,
         "schema_version": wfs.SCHEMA_VERSION,
         "computed_at": time.time(),
-        "as_of": "2026-11-13",
+        "as_of": today,
+        "oldest_input_end": today,
+        "newest_input_end": today,
         "evidence": {"grade": "PRELIMINARY", "sample_size": 40},
     }
     rep.update(over)

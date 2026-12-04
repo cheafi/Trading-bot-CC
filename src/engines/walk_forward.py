@@ -410,16 +410,18 @@ def walk_forward_report(
         )
 
     oos_rs = [tr.r_multiple(c) for tr in oos]
-    report = grade_strategy_evidence(
-        [
-            TradeRecord(r_multiple=r, strategy_id=rule.strategy_id, out_of_sample=True)
-            for r in oos_rs
-        ],
-        strategy_id=rule.strategy_id,
-    )
-    if not point_in_time_universe and report.grade is EvidenceGrade.VALIDATED:
-        report.grade = EvidenceGrade.PRELIMINARY
-        report.reason_codes = ["UNIVERSE_NOT_POINT_IN_TIME"]
+    def grade_oos(values: Sequence[float]):
+        result = grade_strategy_evidence(
+            [TradeRecord(r_multiple=r, strategy_id=rule.strategy_id, out_of_sample=True)
+             for r in values],
+            strategy_id=rule.strategy_id,
+        )
+        if not point_in_time_universe and result.grade is EvidenceGrade.VALIDATED:
+            result.grade = EvidenceGrade.PRELIMINARY
+            result.reason_codes = ["UNIVERSE_NOT_POINT_IN_TIME"]
+        return result
+
+    report = grade_oos(oos_rs)
     evidence = report.to_dict()
     evidence["basis"] = "walk_forward_oos_backtest"
     evidence["caveats"] = [
@@ -441,9 +443,7 @@ def walk_forward_report(
         rs = [tr.r_multiple(c) for tr in oos if tr.entry_date >= cut]
         windows[label] = {
             **_stats(rs),
-            "grade": grade_strategy_evidence(
-                [TradeRecord(r_multiple=r, out_of_sample=True) for r in rs]
-            ).grade.value,
+            "grade": grade_oos(rs).grade.value,
         }
 
     folds_with_trades = [r for r in fold_rows if r["oos"]["trades"] > 0]
