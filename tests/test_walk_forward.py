@@ -239,8 +239,10 @@ def test_survivorship_caps_validated(monkeypatch):
     capped = walk_forward_report(data, _every_n_rule(5))
     assert capped["evidence"]["grade"] == "PRELIMINARY"
     assert capped["evidence"]["reason_codes"] == ["UNIVERSE_NOT_POINT_IN_TIME"]
+    assert all(w["grade"] == "PRELIMINARY" for w in capped["windows"].values())
     pit = walk_forward_report(data, _every_n_rule(5), point_in_time_universe=True)
     assert pit["evidence"]["grade"] == "VALIDATED"
+    assert all(w["grade"] == "VALIDATED" for w in pit["windows"].values())
 
 
 def test_windows_costs_and_missing_data():
