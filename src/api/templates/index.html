@@ -1004,6 +1004,40 @@
     <!-- SURFACE: DASHBOARD (today)                             -->
     <!-- ═══════════════════════════════════════════════════════ -->
     <main x-show="tab==='today'" class="fade" data-cc="today-surface">
+      <section aria-label="美股訊號核對" class="card card-p" style="margin:10px 12px"
+        x-data="{
+          busy:false, note:'未核對。以下排名只供研究。', timer:null,
+          async check() {
+            if (this.busy) return;
+            clearTimeout(this.timer);
+            this.busy=true;
+            this.note='核對市況、報價、策略驗證同止蝕距離…';
+            try {
+              const response=await fetch('/api/v7/daily-decision?limit=10',{cache:'no-store',signal:AbortSignal.timeout(12000)});
+              if (!response.ok) throw new Error();
+              const report=await response.json();
+              const age=Date.now()-Date.parse(report.trust?.as_of);
+              if (!(age>=-5000 && age<60000) || !Array.isArray(report.actionable)) throw new Error();
+              const names=report.actionable.filter(r=>r.buy_now===true && r.strategy_verified===true).map(r=>r.ticker);
+              const labels={'strategy not validated':'策略未驗證','outside US session or quote unverified':'非正常交易時段或報價未核實','poor R:R':'回報風險比不足','low conviction':'信心分數不足','missing entry/stop/target':'交易價位不完整或方向有誤','thesis/action':'只供觀察','direction':'非做多訊號'};
+              const why=Object.entries(report.blockers||{}).filter(([key,n])=>labels[key] && n>0).sort((a,b)=>b[1]-a[1]);
+              this.note=report.regime_gate?.ok!==true ? '暫停新增倉位，市況未通過風控。'
+                : report.decision==='BUY_NOW' && names.length ? '可進一步審查：'+names.join('、')+'。仍需核對持倉風險同成交成本。'
+                : '暫無合格做多訊號。'+(why.length ? labels[why[0][0]]+'。' : '');
+              this.timer=setTimeout(()=>{this.note='核對結果已過期，請重新檢查。'},60000-age);
+            } catch {
+              this.note='未能取得有效結果，暫停採用買入訊號。';
+            } finally { this.busy=false; }
+          }
+        }">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+          <strong style="font-size:14px">美股做多訊號核對</strong>
+          <a href="/performance-lab" style="margin-left:auto;color:var(--blue);font-size:13px">平倉紀錄 ↗</a>
+          <button type="button" class="btn-s" @click="check()" :disabled="busy">立即核對</button>
+        </div>
+        <p role="status" style="margin-top:8px;color:var(--t2);font-size:13px" x-text="note"></p>
+      </section>
+
 
     <!-- @cc-partial deploy_surfaces -->
       <div x-show="tab==='today'" data-cc="today-deploy-chrome">

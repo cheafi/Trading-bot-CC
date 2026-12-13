@@ -1082,6 +1082,7 @@ def _trade_summary(rows, strategy, period, now):
         "annual_return_net", "annual_return_gross", "annual_return", "alpha", "beta",
         "sharpe", "sortino", "calmar", "max_drawdown", "var_95", "cvar_95",
     ))
+    summary["mean_trade_pct"] = round(math.fsum(values) / len(values), 6) if values else None
     summary["win_rate"] = round(sum(v > 0 for v in values) / len(values), 4) if values else None
     summary["profit_factor"] = round(gains / losses, 4) if losses else None
     bins = list(range(-10, 16, 2))
@@ -1130,7 +1131,7 @@ async def performance_lab_data(
     import numpy as np
 
     mode = source.upper()
-    if mode not in {"LIVE", "PAPER", "BACKTEST", "SYNTHETIC"}:
+    if mode not in {"LIVE", "PAPER", "BACKTEST", "SYNTHETIC", "CLOSED"}:
         raise HTTPException(422, "Unsupported performance source")
     sample_size = 0
     FEES_BPS = 5  # round-trip commission estimate
@@ -1146,7 +1147,7 @@ async def performance_lab_data(
 
     if mode != "SYNTHETIC":
         real_trades = await _recent_outcomes()
-        if real_trades:
+        if real_trades or mode == "CLOSED":
             return _trade_summary(real_trades, strategy, period, datetime.now(timezone.utc))
 
     mode = "SYNTHETIC"
