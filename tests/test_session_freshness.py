@@ -142,8 +142,15 @@ def test_personal_brief_cannot_replace_shared_archive(tmp_path, monkeypatch):
     request = SimpleNamespace(
         app=SimpleNamespace(state=SimpleNamespace(market_data=AsyncMock()))
     )
-    asyncio.run(routes.portfolio_brief_data(request, date_str=None, holdings="TEST"))
+    result = asyncio.run(routes.portfolio_brief_data(request, date_str=None, holdings="TEST,TEST"))
+    assert result["trust"]["missing_tickers"] == ["TEST"]
+    assert result["trust"]["sample_size"] == 0
+    assert result["trust"]["mode"] == "UNAVAILABLE"
+    assert "stable" not in result["headline"].lower()
     assert archive.read_text() == '{"shared": true}'
+    archive.unlink()
+    asyncio.run(routes.portfolio_brief_data(request, date_str=None, holdings=None))
+    assert not archive.exists()
 
 
 def test_fetch_straddling_close_never_publishes_permission(monkeypatch):

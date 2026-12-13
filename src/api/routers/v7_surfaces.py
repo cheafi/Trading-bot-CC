@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -475,13 +476,25 @@ async def portfolio_brief_data(
     holdings_no_signal = []
     sector_tickers = {}
 
-    for sym in watchlist:
+    watchlist = list(dict.fromkeys(watchlist))
+    quotes = []
+    for start in range(0, len(watchlist), 6):
+        batch = watchlist[start:start + 6]
+        quotes.extend(await asyncio.gather(
+            *(live_quote(sym, request) for sym in batch), return_exceptions=True
+        ))
+    missing = []
+    for sym, q_resp in zip(watchlist, quotes):
         try:
-            q_resp = await live_quote(sym, request)
-            q = q_resp.get("quote", {})
-            price = q.get("price", 0)
-            change_pct = q.get("change_pct", 0)
-            rsi = q.get("rsi", 50)
+            if not isinstance(q_resp, dict):
+                missing.append(sym)
+                continue
+            q = q_resp["quote"]
+            price, change_pct, rsi = q["price"], q["change_pct"], q["rsi"]
+            if (not all(math.isfinite(v) for v in (price, change_pct, rsi))
+                    or price <= 0 or not 0 <= rsi <= 100):
+                missing.append(sym)
+                continue
             above_ma20 = q.get("above_sma20", False)
             above_ma50 = q.get("above_sma50", False)
 
@@ -578,6 +591,7 @@ async def portfolio_brief_data(
                         [],
                     ).append({"ticker": sym, "change": change_pct})
         except Exception:
+            missing.append(sym)
             continue
 
     # ── What-changed-since-yesterday (diff against prior artifact) ──
@@ -595,7 +609,7 @@ async def portfolio_brief_data(
             prev_signals = {h["ticker"] for h in prev.get("holdings_with_signals", [])}
             curr_signals = {h["ticker"] for h in holdings_with_signals}
             new_signals = curr_signals - prev_signals
-            cleared = prev_signals - curr_signals
+            cleared = (prev_signals & set(watchlist)) - curr_signals - set(missing)
             if new_signals:
                 what_changed.append(f"New signals: {', '.join(sorted(new_signals))}")
             if cleared:
@@ -634,7 +648,7 @@ async def portfolio_brief_data(
 
     # Count no-change
     signaled_tickers = {h["ticker"] for h in holdings_with_signals + holdings_no_signal}
-    no_change_count = sum(1 for t in watchlist if t not in signaled_tickers)
+    no_change_count = len(set(watchlist) - signaled_tickers - set(missing))
 
     # Catalysts — use CatalystSummarizer for real news narrative
     catalyst_data = None
@@ -726,6 +740,11 @@ async def portfolio_brief_data(
         ". ".join(story_parts) + "." if story_parts else "All positions stable."
     )
 
+    if missing:
+        coverage = f"Missing quotes or indicators for {len(missing)} of {len(watchlist)} names."
+        headline = coverage if not signaled_tickers else f"{headline} · Partial coverage"
+        portfolio_story = coverage if not story_parts else f"{portfolio_story} {coverage}"
+
     brief = {
         "date": target_date,
         "headline": headline,
@@ -755,12 +774,14 @@ async def portfolio_brief_data(
         ),
         "follow_up_prompts": prompts[:5],
         "trust": {
-            "mode": "LIVE",
+            "mode": ("UNAVAILABLE" if len(missing) == len(watchlist)
+                     else "PARTIAL" if missing else "LIVE"),
             "source": (
                 "catalyst_summarizer" if catalyst_data else "watchlist_heuristic"
             ),
             "watchlist_type": watchlist_type,
-            "sample_size": len(watchlist),
+            "sample_size": len(watchlist) - len(missing),
+            "missing_tickers": missing,
             "data_note": (
                 "Uses real holdings input. "
                 if watchlist_type == "user_holdings"
@@ -771,21 +792,8 @@ async def portfolio_brief_data(
         "as_of": datetime.now(timezone.utc).isoformat(),
     }
 
-    # Personal holdings must never overwrite the shared daily brief.
-    if holdings:
-        return brief
-
-    # Save artifact
-    try:
-        artifact_dir = Path("data")
-        artifact_dir.mkdir(exist_ok=True)
-        import json
-
-        with open(artifact_path, "w") as f:
-            json.dump(brief, f, indent=2, ensure_ascii=False)
-    except Exception:
-        pass
-
+    # The scheduled brief publisher owns the archive. A GET during a feed
+    # outage must not shadow its last good snapshot with an empty brief.
     return brief
 
 

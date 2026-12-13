@@ -54,8 +54,10 @@ def advisor():
 
 
 class TestSizingAdvisorBase:
-    def test_fixed_risk_base_arithmetic(self, advisor):
+    def test_fixed_risk_base_arithmetic(self, advisor, monkeypatch):
         """1R fixed-risk: risk = 1% equity → base size = 1% * (entry/rps)"""
+        # Isolate base arithmetic from randomized sizing. Integration is tested below.
+        monkeypatch.setattr(advisor, "_thompson_mult", lambda *args: 1.0)
         result = advisor.advise(
             ticker="AAPL",
             entry_price=100.0,

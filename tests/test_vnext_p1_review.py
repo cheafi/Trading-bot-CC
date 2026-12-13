@@ -36,21 +36,10 @@ class TestAwaitRegimeFix:
 
     def test_source_code_has_await_get_regime_in_portfolio_lab(self):
         """The strategy-portfolio-lab endpoint must await _get_regime()."""
-        main_path = Path(__file__).parent.parent / "src" / "api" / "main.py"
-        src = main_path.read_text()
+        from inspect import getsource
+        from src.api.routers.v7_surfaces import strategy_portfolio_lab_data
 
-        # Find the strategy_portfolio_lab_data function
-        idx = src.find("async def strategy_portfolio_lab_data")
-        assert idx > 0, "strategy_portfolio_lab_data endpoint not found"
-
-        # Get the function body (next 100 lines worth)
-        func_body = src[idx : idx + 3000]
-
-        # Must contain 'await _get_regime()' — not bare '_get_regime()'
-        assert "await _get_regime()" in func_body, (
-            "strategy_portfolio_lab_data must use 'await _get_regime()' "
-            "— missing await causes RuntimeWarning"
-        )
+        assert "await _regime(request)" in getsource(strategy_portfolio_lab_data)
 
 
 # ════════════════════════════════════════════════════════════════
@@ -225,12 +214,15 @@ class TestPortfolioBriefUpgrade:
                 assert h["action"] in ("ACTIONABLE", "REVIEW")
 
     @pytest.mark.anyio
-    async def test_brief_trust_has_sample_size(self):
+    async def test_brief_trust_has_sample_size(self, monkeypatch):
         """Trust block must include sample_size."""
         from httpx import ASGITransport, AsyncClient
 
         from src.api.main import app
 
+        monkeypatch.setattr("src.api.routers.v7_surfaces.live_quote", AsyncMock(
+            return_value={"quote": {"price": 100, "rsi": 50, "change_pct": 0.1}}
+        ))
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             r = await client.get("/api/v7/portfolio-brief")
@@ -257,11 +249,10 @@ class TestPortfolioBriefUpgrade:
 
     def test_sector_map_covers_big_tech(self):
         """Sector map in brief should cover Big Tech, not just semis."""
-        main_path = Path(__file__).parent.parent / "src" / "api" / "main.py"
-        src = main_path.read_text()
-        # Find portfolio_brief_data function body
-        idx = src.find("async def portfolio_brief_data")
-        func_body = src[idx : idx + 8000]
+        from inspect import getsource
+        from src.api.routers.v7_surfaces import portfolio_brief_data
+
+        func_body = getsource(portfolio_brief_data)
         assert '"Big Tech"' in func_body
         assert '"Software / AI"' in func_body or '"Software"' in func_body
         assert '"Semiconductor"' in func_body
