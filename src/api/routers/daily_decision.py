@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import time
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -23,6 +24,16 @@ from fastapi import APIRouter, Query, Request
 
 from src.api.deps import sanitize_for_json
 from src.core.regime_gate import regime_allows_trading
+from src.core.trading_calendar import EXCHANGE_TZ, session_close
+from src.core.trade_decision import TradeDecision
+from src.core.quote_provenance import (
+    provenance_from_mapping,
+    price_matches_quote,
+    quote_age_seconds,
+)
+from src.engines.data_quality_engine import DataQualityEngine
+from src.notifications.alert_gate import strategy_of
+from src.services.strategy_health_service import evidence_for_strategy
 from src.services.regime_service import RegimeService, app_cache_fresh
 
 logger = logging.getLogger(__name__)
@@ -46,7 +57,7 @@ def _as_dict(item: Any) -> Dict[str, Any]:
     return {}
 
 
-from src.utils.numeric_parse import parse_numeric, parse_ratio
+from src.utils.numeric_parse import parse_numeric
 
 
 def _as_float(value: Any, default: float = 0.0) -> float:
@@ -54,39 +65,89 @@ def _as_float(value: Any, default: float = 0.0) -> float:
 
 
 def _unit_confidence(row: Dict[str, Any]) -> float:
-    raw = (
-        row.get("confidence")
-        or row.get("final_conf")
-        or row.get("confidence_score")
-        or row.get("score")
-        or 0.0
-    )
-    value = _as_float(raw)
-    if value > 1:
-        value /= 100.0
-    return max(0.0, min(1.0, value))
-
-
-def _risk_reward(row: Dict[str, Any]) -> float:
-    rr = parse_ratio(
-        row.get("risk_reward") or row.get("rr") or row.get("risk_reward_ratio"),
-        0.0,
-    ) or 0.0
-    if rr > 0:
-        return rr
-    entry = _as_float(row.get("entry_price") or row.get("entry"))
-    stop = _as_float(row.get("stop_price") or row.get("stop"))
-    target = _as_float(row.get("target_price") or row.get("target"))
-    risk = abs(entry - stop)
-    if entry > 0 and target > 0 and risk > 0:
-        return round(abs(target - entry) / risk, 2)
+    for key in ("confidence", "final_conf", "confidence_score"):
+        raw = row.get(key)
+        if raw is not None:
+            value = _as_float(raw)
+            if (
+                isinstance(raw, bool)
+                or not math.isfinite(value)
+                or not 0 <= value <= 100
+            ):
+                return 0.0
+            return value / 100 if value > 1 else value
     return 0.0
 
 
-def _has_trade_levels(row: Dict[str, Any]) -> bool:
-    return all(
-        _as_float(row.get(field)) > 0
-        for field in ("entry_price", "stop_price", "target_price")
+def _risk_reward(row: Dict[str, Any]) -> float:
+    """Compute unrounded long R:R. Never trust a cached ratio."""
+    levels = [row.get(k) for k in ("entry_price", "stop_price", "target_price")]
+    if any(isinstance(v, bool) for v in levels):
+        return 0.0
+    entry, stop, target = map(_as_float, levels)
+    if (
+        not all(map(math.isfinite, (entry, stop, target)))
+        or not 0 < stop < entry < target
+    ):
+        return 0.0
+    return (target - entry) / (entry - stop)
+
+
+def _fresh_quote(row):
+    for data in (row, row.get("metadata"), row.get("trust")):
+        if not isinstance(data, dict):
+            continue
+        if any(
+            data.get(k) is not False
+            for k in ("stale", "synthetic", "is_stale")
+            if k in data
+        ):
+            return False
+        if "verified" in data and data["verified"] is not True:
+            return False
+        if str(data.get("mode", "")).upper() in {
+            "SYNTHETIC",
+            "DEMO",
+            "MOCK",
+            "DELAYED",
+            "BACKTEST",
+        }:
+            return False
+        if str(data.get("freshness", "")).lower() in {
+            "stale",
+            "unverified",
+            "expired",
+            "delayed",
+        }:
+            return False
+    if "quote_price" in row and (
+        isinstance(row["quote_price"], bool) or not _as_float(row["quote_price"]) > 0
+    ):
+        return False
+    quote = provenance_from_mapping(row)
+    source = (quote.quote_source or "").lower()
+    if not source or any(
+        word in source
+        for word in ("mock", "synthetic", "demo", "delayed", "trust_mode:", "backtest")
+    ):
+        return False
+    try:
+        stamp = datetime.fromisoformat(
+            (quote.quote_timestamp or "").replace("Z", "+00:00")
+        )
+    except ValueError:
+        return False
+    now = datetime.now(EXCHANGE_TZ)
+    close = session_close(now.date())
+    opened = now.replace(hour=9, minute=30, second=0, microsecond=0)
+    if not close or not opened <= now < close or stamp.tzinfo is None or stamp < opened:
+        return False
+    age = quote_age_seconds(quote.quote_timestamp, now=now)
+    return (
+        stamp.tzinfo is not None
+        and age is not None
+        and age < DataQualityEngine.AGING_THRESHOLD_S
+        and price_matches_quote(_as_float(row["entry_price"]), quote.quote_price)
     )
 
 
@@ -94,7 +155,7 @@ def _regime_tradeable(regime: Dict[str, Any]) -> bool:
     if not regime_allows_trading(regime):
         return False
     vix = _as_float(regime.get("vix"))
-    if not 0 < vix < 28:
+    if isinstance(regime.get("vix"), bool) or not 0 < vix < 28:
         return False
     tradeability = str(regime.get("tradeability") or "").upper()
     if tradeability in {"NO_TRADE", "WAIT"}:
@@ -111,25 +172,26 @@ def _normalize_trade_candidate(row: Dict[str, Any], source: str) -> Dict[str, An
         or "WATCH"
     ).upper()
     confidence = _unit_confidence(row)
-    rr = _risk_reward(row)
     normalized = {
         **row,
         "ticker": ticker,
         "action": action,
         "confidence": confidence,
         "final_conf": confidence,
-        "risk_reward": rr,
-        "entry_price": row.get("entry_price") or row.get("entry") or row.get("price"),
-        "stop_price": row.get("stop_price") or row.get("stop"),
-        "target_price": row.get("target_price")
-        or row.get("target")
-        or row.get("target_2r"),
+        "risk_reward": 0,
+        "entry_price": row.get("entry_price", row.get("entry")),
+        "stop_price": row.get("stop_price", row.get("stop")),
+        "target_price": row.get(
+            "target_price", row.get("target", row.get("target_2r"))
+        ),
         "setup": row.get("setup") or row.get("strategy") or source,
         "why_now": row.get("why_now") or row.get("reason") or row.get("notes") or "",
         "confidence_source": row.get("confidence_source") or source,
         "source": source,
     }
-    normalized["buy_now"] = _is_actionable(normalized, regime_ok=True)
+    normalized["risk_reward"] = _risk_reward(normalized)
+    normalized["buy_now"] = False
+    normalized["strategy_verified"] = False
     if not normalized.get("grade"):
         normalized["grade"] = (
             "A" if confidence >= 0.75 else "B" if confidence >= 0.6 else "C"
@@ -138,14 +200,7 @@ def _normalize_trade_candidate(row: Dict[str, Any], source: str) -> Dict[str, An
 
 
 def _is_actionable(row: Dict[str, Any], *, regime_ok: bool) -> bool:
-    action = str(row.get("action") or "").upper()
-    return (
-        regime_ok
-        and action in {"BUY", "TRADE", "STRONG_TRADE", "PILOT"}
-        and _unit_confidence(row) >= (0.65 if action != "PILOT" else 0.55)
-        and _risk_reward(row) >= 2.0
-        and _has_trade_levels(row)
-    )
+    return not _get_blocker_reason(row, regime_ok=regime_ok)
 
 
 def _get_blocker_reason(row: Dict[str, Any], *, regime_ok: bool) -> str:
@@ -154,13 +209,48 @@ def _get_blocker_reason(row: Dict[str, Any], *, regime_ok: bool) -> str:
         return "regime"
     if action not in {"BUY", "TRADE", "STRONG_TRADE", "PILOT"}:
         return "thesis/action"
-    if not _has_trade_levels(row):
+    if str(row.get("direction") or row.get("side") or "LONG").upper() not in {
+        "LONG",
+        "BUY",
+    }:
+        return "direction"
+    if _risk_reward(row) <= 0:
         return "missing entry/stop/target"
     if _risk_reward(row) < 2.0:
         return "poor R:R"
     if _unit_confidence(row) < (0.65 if action != "PILOT" else 0.55):
         return "low conviction"
-    return "unknown"
+    if not _fresh_quote(row):
+        return "outside US session or quote unverified"
+    quote_price = provenance_from_mapping(row).quote_price
+    if _risk_reward({**row, "entry_price": quote_price}) < 2.0:
+        return "poor R:R"
+    if row.get("strategy_verified") is not True:
+        return "strategy not validated"
+    return ""
+
+
+def _check_candidates(rows, regime_ok):
+    checked, seen, grades = [], set(), {}
+    for row in rows:
+        ticker = str(row.get("ticker") or "").strip().upper()
+        if not ticker or ticker in seen:
+            continue
+        seen.add(ticker)
+        row["ticker"] = ticker
+        sid = strategy_of(row)
+        if sid and sid not in grades:
+            try:
+                grades[sid] = evidence_for_strategy(sid).get("grade")
+            except Exception:
+                logger.warning("Strategy evidence unavailable for %s", sid)
+                grades[sid] = "UNAVAILABLE"
+        row["strategy_verified"] = grades.get(sid) == "VALIDATED"
+        row["buy_now"] = _is_actionable(row, regime_ok=regime_ok)
+        if not row["buy_now"]:
+            row["why_not"] = _get_blocker_reason(row, regime_ok=regime_ok)
+        checked.append(row)
+    return checked
 
 
 def _normalize_regime(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -226,15 +316,23 @@ def _request_cached_regime(request: Request) -> Dict[str, Any] | None:
     state = request.app.state
     data = _as_dict(getattr(state, "regime_cache", None))
     if data:
-        fresh = app_cache_fresh(getattr(state, "regime_cache_ts", None), time.monotonic())
+        fresh = app_cache_fresh(
+            getattr(state, "regime_cache_ts", None), time.monotonic()
+        )
     elif RegimeService._cache:
         data = dict(RegimeService._cache)
         fresh = RegimeService.cache_fresh(time.time())
     else:
         return None
     if not fresh or data.get("stale"):
-        data = {**data, "stale": True, "verified": False, "should_trade": False,
-                "tradeability": "NO_TRADE", "size_scalar": 0.0}
+        data = {
+            **data,
+            "stale": True,
+            "verified": False,
+            "should_trade": False,
+            "tradeability": "NO_TRADE",
+            "size_scalar": 0.0,
+        }
     return _normalize_regime(data)
 
 
@@ -402,7 +500,7 @@ def _no_trade_reasons(
         )
     if actionable_count == 0:
         reasons.append(
-            "No candidate currently passes action + confidence + R:R + entry/stop/target checks."
+            "No candidate passed all session, quote, strategy and risk checks."
         )
     if engine_count == 0:
         reasons.append(
@@ -431,7 +529,19 @@ async def daily_decision_pipeline(
     if regime.get("stale") or regime.get("source") == "market_overview_last_good":
         asyncio.create_task(_warm_regime_cache(request))
     rows = _engine_recommendations(request, limit)
-    result = daily_decision_engine.build(rows, regime=regime)
+    checked = await asyncio.to_thread(
+        _check_candidates, rows, _regime_tradeable(regime)
+    )
+    result = daily_decision_engine.build(
+        [r for r in checked if r["buy_now"]], regime=regime
+    )
+    for row in checked:
+        if not row["buy_now"]:
+            watch = TradeDecision(
+                symbol=row["ticker"], action="WATCH", invalidation_reason=row["why_not"]
+            )
+            result.watchlist.append(watch)
+            result.decisions.append(watch)
     payload = result.to_api_dict()
     payload["status"] = "ok"
     payload["trust"] = {
@@ -449,36 +559,27 @@ async def daily_decision_state(
 ) -> Dict[str, Any]:
     """Canonical daily PM decision state for first-page dashboard UX."""
     started = time.perf_counter()
+    rs_rows_raw = await _rs_watchlist(limit)
     regime = _request_cached_regime(request) or _snapshot_regime()
     if regime.get("stale") or regime.get("source") == "market_overview_last_good":
         asyncio.create_task(_warm_regime_cache(request))
 
     regime_ok = _regime_tradeable(regime)
-
     engine_rows = _engine_recommendations(request, limit)
 
-    # Deduplicate by ticker across engine candidates
-    trade_candidates = []
-    seen = set()
-    for row in engine_rows:
-        tc = _normalize_trade_candidate(row, row.get("source", "engine_cache"))
-        tk = tc.get("ticker", "")
-        if tk and tk not in seen:
-            seen.add(tk)
-            trade_candidates.append(tc)
+    trade_candidates = await asyncio.to_thread(
+        _check_candidates, engine_rows, regime_ok
+    )
+    seen = {row["ticker"] for row in trade_candidates}
+    actionable = [row for row in trade_candidates if row["buy_now"]]
+    watch_from_engine = [row for row in trade_candidates if not row["buy_now"]]
 
-    actionable = [
-        row for row in trade_candidates if _is_actionable(row, regime_ok=regime_ok)
-    ]
-    watch_from_engine = [row for row in trade_candidates if row not in actionable]
-
-    rs_rows_raw = await _rs_watchlist(limit)
     rs_rows = []
     for row in rs_rows_raw:
-        tk = row.get("ticker", "")
+        tk = str(row.get("ticker") or "").strip().upper()
         if tk and tk not in seen:
             seen.add(tk)
-            rs_rows.append(row)
+            rs_rows.append({**row, "ticker": tk, "action": "WATCH", "buy_now": False})
 
     watchlist = (watch_from_engine + rs_rows)[:limit]
 
@@ -499,9 +600,8 @@ async def daily_decision_state(
     pruned_watchlist = []
     for w in watchlist:
         action = str(w.get("action") or "").upper()
-        rr = _risk_reward(w)
-        if action in {"BUY", "TRADE", "STRONG_TRADE"} and rr < 1.0:
-            continue
+        if action in {"BUY", "TRADE", "STRONG_TRADE", "PILOT"}:
+            w["action"] = "WATCH"
         pruned_watchlist.append(w)
 
     best_near_miss = None
@@ -513,9 +613,9 @@ async def daily_decision_state(
         )
         if near_misses:
             best_near_miss = near_misses[0]
-            best_near_miss["upgrade_trigger"] = _get_blocker_reason(
-                best_near_miss, regime_ok=regime_ok
-            )
+            best_near_miss["upgrade_trigger"] = best_near_miss.get(
+                "why_not"
+            ) or _get_blocker_reason(best_near_miss, regime_ok=regime_ok)
 
     if actionable:
         decision = "BUY_NOW"
@@ -593,7 +693,7 @@ async def daily_decision_state(
             "source": "daily-decision-state",
             "feature_stage": "BETA",
             "as_of": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-            "rule": "BUY_NOW requires regime + action + confidence >=65% + R:R >=2 + entry/stop/target.",
+            "rule": "Requires regular US session, verified regime, validated strategy, fresh quote, long levels, R:R >=2 and confidence >=65% (pilot >=55%).",
         },
         "latency_ms": round((time.perf_counter() - started) * 1000, 1),
     }

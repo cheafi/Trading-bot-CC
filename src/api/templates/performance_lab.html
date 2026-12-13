@@ -327,9 +327,24 @@
         letter-spacing: 0.3px;
         margin-top: 4px;
       }
+      [x-cloak]{display:none!important}
+      .ledger{max-width:900px;margin:0 auto;padding:28px 18px 105px;color:var(--t1)}
+      .ledger h1{font-size:clamp(24px,4vw,35px);font-weight:750;letter-spacing:-.04em}
+      .ledger p{font-size:14px;color:#abb7c5;line-height:1.65;margin:8px 0}
+      .ledger select,.ledger button{background:var(--s2);border:1px solid #39495a;border-radius:8px;padding:8px 12px;font-size:14px}
+      .ledger .tools{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:20px 0}
+      .ledger .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin:22px 0}
+      .ledger .panel,.ledger .metrics div{background:var(--s1);border:1px solid var(--bd);border-radius:14px;padding:18px}
+      .ledger dt{font-size:13px;color:#abb7c5}
+      .ledger dd{font-size:28px;font-weight:650;font-variant-numeric:tabular-nums}
+      .ledger .hist{display:flex;gap:4px;height:125px;align-items:end;margin-top:18px}
+      .ledger .bar{flex:1;min-width:0;text-align:center;font-size:11px}
+      .ledger .bar i{display:block;border-radius:3px 3px 0 0;margin-top:3px}
+      .ledger .note{border-left:3px solid var(--amber);padding-left:14px;margin:20px 0}
+      @media(max-width:550px){.ledger .hist{gap:2px}.ledger .bar{font-size:9px}.ledger .metrics div{padding:14px}}
     </style>
   </head>
-  <body x-data="PL()" x-init="init()" class="safe-b">
+  <body x-data="PL()" class="safe-b">
     <!-- Header -->
     <header
       style="background: var(--s1); border-bottom: 1px solid var(--bd)"
@@ -345,45 +360,68 @@
         </div>
       </div>
       <div class="source-sel">
-        <template x-for="s in ['live','paper','backtest']">
-          <button
-            @click="src=s;load()"
-            :class="src===s&&'on'"
-            x-text="s"
-          ></button>
-        </template>
+        <button @click="src='closed';load()" :class="src==='closed'&&'on'">交易紀錄</button>
+        <button @click="src='synthetic';load()" :class="src==='synthetic'&&'on'">模擬示範</button>
       </div>
     </header>
 
     <!-- Trust Strip -->
-    <div
-      x-show="P && P.trust"
-      class="flex items-center gap-3 px-4 py-1.5 text-[10px] mono"
-      style="
-        background: var(--s2);
-        border-bottom: 1px solid var(--bd);
-        color: var(--t3);
-      "
-    >
-      <span
-        :class="P?.trust?.mode==='SYNTHETIC'?'text-amber-400':'text-green-400'"
-        x-text="'● '+(P?.trust?.mode||'')"
-      ></span>
-      <span x-text="'Source: '+(P?.trust?.source||'—')"></span>
-      <span
-        x-text="'Benchmark: '+(P?.trust?.benchmark||'SPY')+' ('+(P?.trust?.benchmark_source||'—')+')'"
-      ></span>
-      <span x-text="'n='+(P?.trust?.sample_size??'—')"></span>
-      <span x-text="P?.as_of?.slice(0,16)||''"></span>
-      <span
-        x-show="P?.trust?.data_warning"
-        class="text-amber-400"
-        x-text="P?.trust?.data_warning"
-      ></span>
+    <div x-cloak x-show="src==='synthetic'" role="status"
+      style="background:#422b10;color:#ffcf79;padding:12px 18px;position:sticky;top:0;z-index:20">
+      模擬示範 · 所有回報、風險及基準數字均為模擬，唔代表實際表現。
     </div>
+    <div x-cloak x-show="error" role="alert" class="ledger">
+      <p x-text="error"></p><button @click="load()">重試</button>
+    </div>
+    <main class="ledger" x-cloak x-show="src==='closed'">
+      <h1>已平倉交易分析</h1>
+      <p>按平倉日期篩選最近最多 500 筆紀錄。資料未能區分實盤同模擬交易。</p>
+      <div class="tools">
+        <label for="window">回顧期</label>
+        <select id="window" x-model="period" @change="period=$event.target.value;load()">
+          <option value="1m">30 日</option><option value="3m">90 日</option>
+          <option value="1y">365 日</option><option value="all">全部可用紀錄</option>
+        </select>
+        <button @click="load()" :disabled="ldg">更新</button>
+      </div>
+      <template x-if="!ldg && P && src==='closed'">
+        <section aria-live="polite">
+          <p x-text="'更新於 '+new Date(P.as_of).toLocaleString('zh-HK',{timeZone:'Asia/Hong_Kong'})+' 香港時間'"></p>
+          <div class="panel" x-show="P.trust.mode==='UNAVAILABLE'">
+            <strong>暫時冇可核實嘅平倉紀錄</strong>
+            <p>資料可能未接通，或者期間內冇有效紀錄。未能計算回報。</p>
+          </div>
+          <template x-if="P.trust.mode==='TRADE_ONLY'">
+            <div>
+              <dl class="metrics">
+                <div><dt>有效交易</dt><dd x-text="P.trust.sample_size"></dd></div>
+                <div><dt>勝率</dt><dd x-text="pct(P.summary.win_rate,100)"></dd></div>
+                <div><dt>平均每筆回報</dt><dd x-text="pct(P.summary.mean_trade_pct)"></dd></div>
+                <div><dt>盈利因子</dt><dd x-text="Number.isFinite(P.summary.profit_factor)?P.summary.profit_factor.toFixed(2):'—'"></dd></div>
+              </dl>
+              <section class="panel">
+                <strong>單筆回報分佈</strong>
+                <p>每格闊 2 個百分點，橫軸係區間下限，柱頂係交易次數。</p>
+                <div class="hist">
+                  <template x-for="(n,i) in P.win_loss_distribution.counts" :key="i">
+                    <div class="bar"><span x-text="n"></span>
+                      <i :style="{height:(n*86/Math.max(1,...P.win_loss_distribution.counts))+'px',background:P.win_loss_distribution.bins[i]<0?'#ff8585':'#43d6bc'}"></i>
+                      <span x-text="P.win_loss_distribution.bins[i]+'%'"></span>
+                    </div>
+                  </template>
+                </div>
+                <p x-text="'低於 −10%：'+P.win_loss_distribution.underflow+' 筆　≥16%：'+P.win_loss_distribution.overflow+' 筆'"></p>
+              </section>
+              <p>盈利因子按正回報總和除以負回報總和嘅絕對值計算。冇虧損樣本時顯示「—」。</p>
+            </div>
+          </template>
+          <p class="note">以上數字按每筆交易等權計算。未有可核實嘅組合淨值、倉位權重同成本資料，暫時唔提供年化回報、最大回撤或跑贏大市嘅結論。</p>
+        </section>
+      </template>
+    </main>
 
     <!-- Category tabs -->
-    <div class="cat-bar">
+    <div class="cat-bar" x-cloak x-show="src==='synthetic'">
       <button
         @click="cat='profit'"
         class="cat-btn"
@@ -407,7 +445,7 @@
       <span class="spin"></span>
     </div>
 
-    <template x-if="!ldg && P">
+    <template x-if="!ldg && P && src==='synthetic'">
       <div class="fade">
         <!-- ═══ PROFIT CATEGORY ═══ -->
         <div x-show="cat==='profit'">
@@ -896,10 +934,10 @@
             :style="src==='live'?'background:#00d4aa20;color:var(--green)':src==='paper'?'background:#fbbf2420;color:var(--amber)':'background:#ff5c5c20;color:var(--red)'"
             x-text="src.toUpperCase()"
           ></span>
-          <span x-text="(P.summary.gross_or_net||'gross').toUpperCase()"></span>
+          <span x-text="(P.trust.assumptions.gross_or_net||'demo').toUpperCase()"></span>
           <span
             class="ml-auto"
-            x-text="'Updated: '+new Date(P.generated_at).toLocaleString()"
+            x-text="'Updated: '+new Date(P.as_of).toLocaleString()"
           ></span>
         </div>
       </div>
@@ -921,7 +959,11 @@
       function PL() {
         return {
           ldg: true,
-          src: "live",
+          src: "closed",
+          period: "1y",
+          error: "",
+          sequence: 0,
+          pct(value, scale=1) { return Number.isFinite(value) ? (value*scale).toFixed(2)+"%" : "—"; },
           cat: "profit",
           ptab: "equity",
           rtab: "dd",
@@ -949,21 +991,31 @@
             this.$watch("cat", () => this.$nextTick(() => this.render()));
           },
           async load() {
+            const id = ++this.sequence;
+            const source = this.src;
+            this.P = null;
             this.ldg = true;
+            this.error = "";
             try {
-              const r = await fetch(
-                "/api/v7/performance-lab?source=" + this.src,
-              );
-              if (r.ok) {
-                this.P = await r.json();
+              const query = new URLSearchParams({source,period:this.period});
+              const r = await fetch("/api/v7/performance-lab?"+query, {cache:"no-store",signal:AbortSignal.timeout(15000)});
+              if (!r.ok) throw new Error();
+              const report = await r.json();
+              if (id !== this.sequence) return;
+              const modes = source === "closed" ? ["TRADE_ONLY","UNAVAILABLE"] : ["SYNTHETIC"];
+              if (!modes.includes(report?.trust?.mode) || !report.summary || !report.win_loss_distribution) throw new Error();
+              this.P = report;
+            } catch {
+              if (id === this.sequence) this.error = "未能核實資料來源，已清除上次結果。";
+            } finally {
+              if (id === this.sequence) {
+                this.ldg = false;
                 this.$nextTick(() => this.render());
               }
-            } catch (e) {
-              console.error(e);
             }
-            this.ldg = false;
           },
           render() {
+            if (this.P?.trust?.mode !== "SYNTHETIC" || typeof Chart === "undefined") return;
             if (this.cat === "profit") {
               if (this.ptab === "equity") this.drawEq();
               else if (this.ptab === "annual" || this.ptab === "vs")
