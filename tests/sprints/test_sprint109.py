@@ -54,8 +54,10 @@ def advisor():
 
 
 class TestSizingAdvisorBase:
-    def test_fixed_risk_base_arithmetic(self, advisor):
+    def test_fixed_risk_base_arithmetic(self, advisor, monkeypatch):
         """1R fixed-risk: risk = 1% equity → base size = 1% * (entry/rps)"""
+        # Isolate base arithmetic from randomized sizing. Integration is tested below.
+        monkeypatch.setattr(advisor, "_thompson_mult", lambda *args: 1.0)
         result = advisor.advise(
             ticker="AAPL",
             entry_price=100.0,
@@ -345,7 +347,17 @@ class TestSizingEndpoints:
         assert "max_risk_pct" in data
         assert "max_position_pct" in data
 
-    def test_advise_batch_200(self, client):
+    @pytest.fixture
+    def batch_headers(self, monkeypatch):
+        from types import SimpleNamespace
+        from secrets import token_hex
+
+        key = token_hex(24)
+        settings = SimpleNamespace(api_secret_key=key, environment="test")
+        monkeypatch.setattr("src.api.deps._load_settings", lambda: settings)
+        return {"X-API-Key": key}
+
+    def test_advise_batch_200(self, client, batch_headers):
         payload = {
             "equity": 100_000.0,
             "current_heat_pct": 0.01,
@@ -368,14 +380,16 @@ class TestSizingEndpoints:
                 },
             ],
         }
-        resp = client.post("/api/v7/size/advise/batch", json=payload)
+        url = "/api/v7/size/advise/batch"
+        assert client.post(url, json=payload).status_code == 401
+        resp = client.post(url, json=payload, headers=batch_headers)
         assert resp.status_code == 200
         data = resp.json()
         assert "results" in data
         assert len(data["results"]) == 2
         assert data["total"] == 2
 
-    def test_batch_hard_cap_20(self, client):
+    def test_batch_hard_cap_20(self, client, batch_headers):
         """Batch should silently cap at 20 items."""
         signals = [
             {
@@ -390,6 +404,7 @@ class TestSizingEndpoints:
         ]
         resp = client.post(
             "/api/v7/size/advise/batch",
+            headers=batch_headers,
             json={"equity": 100_000.0, "current_heat_pct": 0.0, "signals": signals},
         )
         assert resp.status_code == 200

@@ -16,6 +16,8 @@ import logging
 import time
 from typing import Any, Dict
 
+from src.core.trading_calendar import crossed_session_close
+
 logger = logging.getLogger(__name__)
 
 MIN_SPY_BARS = 20  # MacroRegimeEngine's documented minimum
@@ -31,22 +33,30 @@ class RegimeService:
     _refresh_lock: asyncio.Lock = asyncio.Lock()  # prevents duplicate concurrent fetches
 
     @classmethod
+    def cache_fresh(cls, now: float) -> bool:
+        age = now - cls._cache_time
+        return 0 <= age < cls.CACHE_TTL and not crossed_session_close(now, age)
+
+    @classmethod
     def get(cls) -> Dict[str, Any]:
         """
         Get current regime dict. Returns cached if fresh,
         otherwise fetches and computes.
         """
         now = time.time()
-        if cls._cache and (now - cls._cache_time) < cls.CACHE_TTL:
+        if cls._cache and cls.cache_fresh(now):
             return cls._cache
 
         try:
             result = cls._fetch_and_compute()
+            elapsed = time.time() - now
+            if not 0 <= elapsed < cls.CACHE_TTL or crossed_session_close(now + elapsed, elapsed):
+                raise TimeoutError("regime snapshot expired during refresh")
             cls._cache = result
             # Retry real data soon instead of serving synthetic for 4 hours.
             cls._cache_time = (
                 now - cls.CACHE_TTL + cls.SYNTHETIC_RETRY_S
-                if result.get("synthetic")
+                if result.get("synthetic") or result.get("verified") is False
                 else now
             )
             return result
@@ -72,12 +82,12 @@ class RegimeService:
         hit a stale cache simultaneously (thundering-herd guard).
         """
         now = time.time()
-        if cls._cache and (now - cls._cache_time) < cls.CACHE_TTL:
+        if cls._cache and cls.cache_fresh(now):
             return cls._cache
         async with cls._refresh_lock:
             # Re-check inside the lock — another waiter may have already refreshed
             now = time.time()
-            if cls._cache and (now - cls._cache_time) < cls.CACHE_TTL:
+            if cls._cache and cls.cache_fresh(now):
                 return cls._cache
             return await asyncio.to_thread(cls.get)
 
@@ -204,9 +214,15 @@ class RegimeService:
 # Routers import this instead of ``from src.api.main import _get_regime``.
 # Reads the 60-second cache that ``_init_shared_services`` wires onto app.state.
 
-import time as _time  # noqa: E402  (placed after class to keep class at top)
-
 _REGIME_CACHE_TTL = 60  # mirrors main.py
+
+
+def app_cache_fresh(stamp: float, now: float) -> bool:
+    """App cache uses monotonic seconds. Translate age to wall time only for the close."""
+    if type(stamp) not in (int, float) or stamp <= 0:
+        return False
+    age = now - stamp
+    return 0 <= age < _REGIME_CACHE_TTL and not crossed_session_close(time.time(), age)
 
 
 async def get_regime(request):  # type: ignore[type-arg]
@@ -214,18 +230,38 @@ async def get_regime(request):  # type: ignore[type-arg]
 
     Works with any FastAPI ``Request`` object.  No import from main.py needed.
     """
-    now = _time.monotonic()
-    cache = getattr(request.app.state, "regime_cache", None)
-    cache_ts = getattr(request.app.state, "regime_cache_ts", 0.0)
+    return await refresh_app_regime(request.app.state)
 
-    if cache is not None and (now - cache_ts) < _REGIME_CACHE_TTL:
+
+async def refresh_app_regime(app_state):
+    """Coalesce concurrent page loads and recheck freshness after waiting."""
+    stamp = getattr(app_state, "regime_cache_ts", None)
+    cache = getattr(app_state, "regime_cache", None)
+    if cache is not None and app_cache_fresh(stamp, time.monotonic()):
+        return cache
+
+    lock = getattr(app_state, "_regime_refresh_lock", None)
+    if lock is None:
+        lock = app_state._regime_refresh_lock = asyncio.Lock()
+    async with lock:
+        return await _refresh_locked(app_state)
+
+
+async def _refresh_locked(app_state):
+    now = time.monotonic()
+    cache = getattr(app_state, "regime_cache", None)
+    cache_ts = getattr(app_state, "regime_cache_ts", 0.0)
+
+    if cache is not None and app_cache_fresh(cache_ts, now):
         return cache
 
     try:
-        mkt = await request.app.state.market_data.get_market_state()
-        state = request.app.state.regime_router.classify(mkt)
-        request.app.state.regime_cache = state
-        request.app.state.regime_cache_ts = now
+        mkt = await app_state.market_data.get_market_state()
+        if not app_cache_fresh(now, time.monotonic()):
+            raise TimeoutError("market snapshot expired during refresh")
+        state = app_state.regime_router.classify(mkt)
+        app_state.regime_cache = state
+        app_state.regime_cache_ts = now
         logger.debug("[RegimeService] refreshed: %s", getattr(state, "regime", "?"))
         return state
     except Exception as exc:

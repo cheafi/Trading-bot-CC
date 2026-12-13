@@ -25,7 +25,7 @@ Observed holidays (NYSE):
     Thanksgiving, Christmas.
 
 Weekend-observance rule: a holiday falling on Saturday is observed on the
-preceding Friday; on Sunday, the following Monday. Juneteenth was first
+preceding Friday (except New Year’s Day); on Sunday, the following Monday. Juneteenth was first
 observed by the NYSE in 2022.
 
 Not modelled: ad-hoc closures (e.g. national days of mourning, Hurricane
@@ -43,6 +43,8 @@ from zoneinfo import ZoneInfo
 __all__ = [
     "EXCHANGE_TZ",
     "is_trading_day",
+    "session_close",
+    "crossed_session_close",
     "nyse_holidays",
     "to_exchange_date",
     "trading_days_between",
@@ -102,7 +104,7 @@ def _observed(day: date) -> date:
 def nyse_holidays(year: int) -> frozenset[date]:
     """Full-day NYSE market closures for ``year`` (weekends excluded)."""
     days: set[date] = {
-        _observed(date(year, 1, 1)),  # New Year's Day
+        date(year, 1, 1),  # Saturday New Year has no observed Friday
         _nth_weekday(year, 1, 0, 3),  # MLK Day — 3rd Monday Jan
         _nth_weekday(year, 2, 0, 3),  # Washington's Birthday — 3rd Monday Feb
         _easter_sunday(year) - timedelta(days=2),  # Good Friday
@@ -115,8 +117,8 @@ def nyse_holidays(year: int) -> frozenset[date]:
     if year >= _JUNETEENTH_FIRST_YEAR:
         days.add(_observed(date(year, 6, 19)))
 
-    # A Saturday holiday observed on the preceding Friday can roll into the
-    # previous calendar year (1 Jan on a Saturday → 31 Dec).
+    if date(year, 1, 1).weekday() == 6:
+        days.add(date(year, 1, 2))
     return frozenset(d for d in days if d.weekday() < 5)
 
 
@@ -189,7 +191,27 @@ def trading_days_between(
             if start_d <= holiday < end_d:
                 count -= 1
     for holiday in extra:
-        if start_d <= holiday < end_d and holiday.weekday() < 5:
+        if start_d <= holiday < end_d and is_trading_day(holiday):
             count -= 1
 
     return max(count, 0)
+
+
+@lru_cache(maxsize=512)
+def session_close(day: date) -> datetime | None:
+    """US equity core close in New York time, including scheduled short days.
+
+    https://www.nyse.com/trade/hours-calendars
+    """
+    if not is_trading_day(day):
+        return None
+    short = (day.month, day.day) in {(7, 3), (12, 24)} or (
+        day == _nth_weekday(day.year, 11, 3, 4) + timedelta(days=1)
+    )
+    return datetime(day.year, day.month, day.day, 13 if short else 16, tzinfo=EXCHANGE_TZ)
+
+
+def crossed_session_close(now: float, age: float) -> bool:
+    """For intraday caches (TTL at most four hours), test the current day's close."""
+    close = session_close(datetime.fromtimestamp(now, EXCHANGE_TZ).date())
+    return close is not None and now - age < close.timestamp() <= now

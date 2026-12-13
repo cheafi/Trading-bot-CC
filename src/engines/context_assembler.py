@@ -14,6 +14,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from src.core.trading_calendar import crossed_session_close
+
 logger = logging.getLogger(__name__)
 
 
@@ -367,8 +369,9 @@ class ContextAssembler:
         """Return cached value if fresh, else None."""
         if key in self._cache:
             val, ts = self._cache[key]
-            age = (datetime.now(timezone.utc) - ts).total_seconds()
-            if age < self._cache_ttl:
+            now = datetime.now(timezone.utc)
+            age = (now - ts).total_seconds()
+            if 0 <= age < self._cache_ttl and not crossed_session_close(now.timestamp(), age):
                 return val
         return None
 

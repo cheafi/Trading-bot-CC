@@ -43,6 +43,7 @@ from src.core.models import (
     Signal,
 )
 from src.core.regime_gate import regime_allows_trading
+from src.engines.conformal_predictor import reliability_bucket, reliability_note
 from src.core.risk_limits import BACKTEST_DEFAULTS, RISK, SIGNAL_THRESHOLDS
 from src.core.telemetry import telemetry
 from src.core.version import APP_VERSION, PRODUCT_NAME
@@ -737,25 +738,9 @@ async def _get_regime():
 
     Single source of truth — all surfaces read from here.
     """
-    import time as _time
+    from src.services.regime_service import refresh_app_regime
 
-    now = _time.monotonic()
-    if app.state.regime_cache and (now - app.state.regime_cache_ts) < 60:
-        return app.state.regime_cache
-
-    try:
-        mkt = await app.state.market_data.get_market_state()
-        state = app.state.regime_router.classify(mkt)
-        app.state.regime_cache = state
-        app.state.regime_cache_ts = now
-        return state
-    except Exception as exc:
-        logger.warning(f"[Regime] classify error: {exc}")
-        from src.engines.regime_router import stale_regime, unavailable_regime
-
-        if app.state.regime_cache:
-            return stale_regime(app.state.regime_cache)
-        return unavailable_regime()
+    return await refresh_app_regime(app.state)
 
 
 _init_shared_services()
@@ -1099,10 +1084,7 @@ async def _startup_prewarm():
 
     # Also warm regime cache so first tab load skips the yfinance round-trip
     try:
-        mkt = await mds.get_market_state()
-        state = app.state.regime_router.classify(mkt)
-        app.state.regime_cache = state
-        app.state.regime_cache_ts = __import__("time").monotonic()
+        state = await _get_regime()
         logger.info("[Prewarm] Regime cache warm: %s", getattr(state, "regime", "?"))
     except Exception as exc:
         logger.warning("[Prewarm] Regime warm failed (non-fatal): %s", exc)

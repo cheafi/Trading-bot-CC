@@ -23,6 +23,7 @@ from fastapi import APIRouter, Query, Request
 
 from src.api.deps import sanitize_for_json
 from src.core.regime_gate import regime_allows_trading
+from src.services.regime_service import RegimeService, app_cache_fresh
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v7/daily-decision", tags=["daily-decision"])
@@ -222,29 +223,29 @@ def _snapshot_regime() -> Dict[str, Any]:
 
 
 def _request_cached_regime(request: Request) -> Dict[str, Any] | None:
-    cache = getattr(request.app.state, "regime_cache", None)
-    if cache is not None:
-        data = _as_dict(cache)
-        if data:
-            return _normalize_regime(data)
+    state = request.app.state
+    data = _as_dict(getattr(state, "regime_cache", None))
+    if data:
+        fresh = app_cache_fresh(getattr(state, "regime_cache_ts", None), time.monotonic())
+    elif RegimeService._cache:
+        data = dict(RegimeService._cache)
+        fresh = RegimeService.cache_fresh(time.time())
+    else:
+        return None
+    if not fresh or data.get("stale"):
+        data = {**data, "stale": True, "verified": False, "should_trade": False,
+                "tradeability": "NO_TRADE", "size_scalar": 0.0}
+    return _normalize_regime(data)
+
+
+async def _warm_regime_cache(request: Request) -> None:
     try:
-        from src.services.regime_service import RegimeService  # noqa: PLC0415
+        from src.services.regime_service import get_regime
 
-        if RegimeService._cache:
-            age = time.time() - RegimeService._cache_time
-            if age >= RegimeService.CACHE_TTL:
-                return _normalize_regime({**RegimeService._cache, "stale": True})
-            return _normalize_regime(RegimeService._cache)
-    except Exception:
-        pass
-    return None
-
-
-async def _warm_regime_cache() -> None:
-    try:
-        from src.services.regime_service import RegimeService  # noqa: PLC0415
-
-        await asyncio.to_thread(RegimeService.get)
+        if getattr(request.app.state, "regime_cache", None) is not None:
+            await get_regime(request)
+        else:
+            await RegimeService.aget()
     except Exception as exc:
         logger.debug("daily decision background regime warm failed: %s", exc)
 
@@ -427,6 +428,8 @@ async def daily_decision_pipeline(
     from src.engines.daily_decision_engine import daily_decision_engine
 
     regime = _request_cached_regime(request) or _snapshot_regime()
+    if regime.get("stale") or regime.get("source") == "market_overview_last_good":
+        asyncio.create_task(_warm_regime_cache(request))
     rows = _engine_recommendations(request, limit)
     result = daily_decision_engine.build(rows, regime=regime)
     payload = result.to_api_dict()
@@ -447,8 +450,9 @@ async def daily_decision_state(
     """Canonical daily PM decision state for first-page dashboard UX."""
     started = time.perf_counter()
     regime = _request_cached_regime(request) or _snapshot_regime()
-    if regime.get("source") == "market_overview_last_good":
-        asyncio.create_task(_warm_regime_cache())
+    if regime.get("stale") or regime.get("source") == "market_overview_last_good":
+        asyncio.create_task(_warm_regime_cache(request))
+
     regime_ok = _regime_tradeable(regime)
 
     engine_rows = _engine_recommendations(request, limit)

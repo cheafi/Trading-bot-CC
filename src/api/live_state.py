@@ -123,23 +123,6 @@ async def mds_quote_for_app(app, symbol: str) -> dict:
 
 async def fetch_regime_state(request: Request):
     """Return cached RegimeState from app, refreshing every 60s."""
-    now = time.monotonic()
-    if (
-        request.app.state.regime_cache
-        and (now - request.app.state.regime_cache_ts) < 60
-    ):
-        return request.app.state.regime_cache
+    from src.services.regime_service import get_regime
 
-    try:
-        mkt = await request.app.state.market_data.get_market_state()
-        state = request.app.state.regime_router.classify(mkt)
-        request.app.state.regime_cache = state
-        request.app.state.regime_cache_ts = now
-        return state
-    except Exception as exc:
-        logger.warning("[Regime] classify error: %s", exc)
-        from src.engines.regime_router import stale_regime, unavailable_regime
-
-        if request.app.state.regime_cache:
-            return stale_regime(request.app.state.regime_cache)
-        return unavailable_regime()
+    return await get_regime(request)
