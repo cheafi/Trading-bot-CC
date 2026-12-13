@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -13,6 +14,8 @@ from src.api.deps import sanitize_for_json, validate_ticker
 from src.utils.numeric_parse import parse_ratio
 from src.api.live_analytics import compute_4layer_confidence as _compute_4layer_confidence
 from src.api.live_state import fetch_regime_state
+from src.api.routers.live_quotes import live_quote
+from src.core.risk_limits import SIGNAL_THRESHOLDS
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["v7-surface"])
@@ -139,7 +142,7 @@ async def regime_screener_data(request: Request):
 
         async def _score_ticker(sym: str):
             try:
-                q_resp = await live_quote(sym)
+                q_resp = await live_quote(sym, request)
                 q = q_resp.get("quote", {})
                 price = q.get("price", 0)
                 if price <= 0:
@@ -425,6 +428,7 @@ async def regime_screener_data(request: Request):
 
 @router.get("/api/v7/portfolio-brief", tags=["v7-surface"])
 async def portfolio_brief_data(
+    request: Request,
     date_str: Optional[str] = Query(None, alias="date"),
     holdings: Optional[str] = Query(
         None,
@@ -441,7 +445,10 @@ async def portfolio_brief_data(
     Falls back to static watchlist when not provided.
     Integrates catalyst narrative via CatalystSummarizer.
     """
-    target_date = date_str or date.today().isoformat()
+    try:
+        target_date = date.fromisoformat(date_str).isoformat() if date_str else date.today().isoformat()
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid brief date") from exc
 
     # Try to load from artifact file first
     artifact_path = Path("data") / f"brief-{target_date}.json"
@@ -450,6 +457,9 @@ async def portfolio_brief_data(
 
         with open(artifact_path) as f:
             return json.load(f)
+
+    if target_date != date.today().isoformat():
+        raise HTTPException(404, "No archived brief for this date")
 
     # Determine watchlist source
     if holdings:
@@ -467,7 +477,7 @@ async def portfolio_brief_data(
 
     for sym in watchlist:
         try:
-            q_resp = await live_quote(sym)
+            q_resp = await live_quote(sym, request)
             q = q_resp.get("quote", {})
             price = q.get("price", 0)
             change_pct = q.get("change_pct", 0)
@@ -758,8 +768,12 @@ async def portfolio_brief_data(
             )
             + "Indicators from MarketDataService.",
         },
-        "as_of": datetime.now(timezone.utc).isoformat() + "Z",
+        "as_of": datetime.now(timezone.utc).isoformat(),
     }
+
+    # Personal holdings must never overwrite the shared daily brief.
+    if holdings:
+        return brief
 
     # Save artifact
     try:
@@ -780,7 +794,7 @@ async def why_moved(request: Request, ticker: str):
     """v7 Why Moved — explain why a ticker moved today."""
     ticker = ticker.upper()
     try:
-        q_resp = await live_quote(ticker)
+        q_resp = await live_quote(ticker, request)
         q = q_resp.get("quote", {})
     except Exception:
         raise HTTPException(404, f"No data for {ticker}")
@@ -844,6 +858,7 @@ async def why_moved(request: Request, ticker: str):
 
 @router.get("/api/v7/compare-overlay", tags=["v7-surface"])
 async def compare_overlay_data(
+    request: Request,
     tickers: str = Query(..., description="Comma-separated tickers"),
     period: str = Query("6M", description="1M, 3M, 6M, 1Y, 2Y"),
     mode: str = Query(
@@ -946,7 +961,7 @@ async def compare_overlay_data(
             "join_strategy": join,
             "comparison_mode": mode,
         },
-        "as_of": datetime.now(timezone.utc).isoformat() + "Z",
+        "as_of": datetime.now(timezone.utc).isoformat(),
     }
 
     # ── Write immutable research artifact ──
@@ -967,43 +982,7 @@ async def compare_overlay_data(
     return response
 
 
-@router.get("/api/v7/performance-lab", tags=["v7-surface"])
-async def performance_lab_data(
-    source: str = Query(
-        "live",
-        description="live / paper / backtest / synthetic",
-    ),
-    strategy: str = Query("all"),
-    period: str = Query("1y"),
-):
-    """
-    v7 Performance Lab — auditable KPI dashboard.
-
-    Data priority:
-      1. TradeOutcomeRepository (persistent closed trades)
-      2. Engine singleton KPI snapshot
-      3. Explicit SYNTHETIC demo mode — only when requested
-         or when no real data exists.
-
-    Every response carries ``mode``, ``source``, ``sample_size``,
-    ``assumptions``, and ``as_of`` for full trust/audit.
-    """
-
-    import numpy as np
-
-    mode = source.upper()  # LIVE / PAPER / BACKTEST / SYNTHETIC
-    sample_size = 0
-    FEES_BPS = 5  # round-trip commission estimate
-    SLIPPAGE_BPS = 3  # market-impact estimate
-    TOTAL_COST_BPS = FEES_BPS + SLIPPAGE_BPS  # 8 bps per trade
-    assumptions = {
-        "gross_or_net": "net",
-        "fees_bps": FEES_BPS,
-        "slippage_bps": SLIPPAGE_BPS,
-        "total_cost_bps": TOTAL_COST_BPS,
-        "benchmark": "SPY (S&P 500 ETF)",
-    }
-
+async def _recent_outcomes():
     # ── 1. Try persistent closed trades from TradeOutcomeRepository ──
     real_trades = []
     try:
@@ -1049,46 +1028,121 @@ async def performance_lab_data(
         except Exception:
             pass
 
-    # ── 3. Try engine KPI snapshot ──
-    engine_kpi_snap = None
-    engine = _engine()
-    if engine and hasattr(engine, "kpi"):
+    return real_trades
+
+
+def _trade_summary(rows, strategy, period, now):
+    """A trade percentage is not a period return on portfolio equity."""
+    import math
+
+    days = {"1m": 30, "3m": 90, "6m": 180, "1y": 365, "2y": 730, "all": None}
+    if period.lower() not in days:
+        raise HTTPException(422, "Unsupported performance period")
+    window = days[period.lower()]
+    values = []
+    seen = set()
+    for row in rows:
+        def field(key):
+            return row.get(key) if isinstance(row, dict) else getattr(row, key, None)
+
+        if strategy.lower() != "all" and field("strategy") != strategy:
+            continue
         try:
-            if hasattr(engine.kpi, "snapshot"):
-                engine_kpi_snap = engine.kpi.snapshot()
-        except Exception:
-            pass
+            raw = field("pnl_pct")
+            if isinstance(raw, bool):
+                continue
+            pnl = float(raw)
+            stamp = field("exit_time")
+            if isinstance(stamp, str):
+                stamp = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            if not isinstance(stamp, datetime) or stamp.tzinfo is None:
+                continue
+            if not math.isfinite(pnl) or stamp > now or (window and stamp < now - timedelta(days=window)):
+                continue
+        except (TypeError, ValueError, OverflowError):
+            continue
+        trade_id = field("trade_id")
+        if trade_id is not None:
+            if str(trade_id) in seen:
+                continue
+            seen.add(str(trade_id))
+        values.append(pnl)
 
-    # ── Decide mode based on what data we actually have ──
-    has_real_data = len(real_trades) >= 5
-    has_kpi = (
-        engine_kpi_snap
-        and hasattr(engine_kpi_snap, "total_trades")
-        and engine_kpi_snap.total_trades > 0
-    )
+    losses = -sum(v for v in values if v < 0)
+    gains = sum(v for v in values if v > 0)
+    summary = dict.fromkeys((
+        "annual_return_net", "annual_return_gross", "annual_return", "alpha", "beta",
+        "sharpe", "sortino", "calmar", "max_drawdown", "var_95", "cvar_95",
+    ))
+    summary["win_rate"] = round(sum(v > 0 for v in values) / len(values), 4) if values else None
+    summary["profit_factor"] = round(gains / losses, 4) if losses else None
+    bins = list(range(-10, 16, 2))
+    return {
+        "summary": summary,
+        "trust": {
+            "mode": "TRADE_ONLY" if values else "UNAVAILABLE",
+            "source": "closed_trades", "sample_size": len(values),
+            "benchmark": None, "benchmark_source": "UNAVAILABLE",
+            "assumptions": {"unit": "trade_pnl_pct", "period": period, "strategy": strategy},
+            "data_warning": "Recent outcomes only. No verified portfolio NAV or live/paper attribution.",
+        },
+        "equity_curve": {"dates": [], "values": [], "benchmark": []},
+        "monthly_returns": {}, "annual_returns": [], "drawdowns": [],
+        "win_loss_distribution": {
+            "bins": bins, "counts": [sum(b <= v < b + 2 for v in values) for b in bins],
+            "underflow": sum(v < bins[0] for v in values),
+            "overflow": sum(v >= bins[-1] + 2 for v in values),
+        },
+        "as_of": now.isoformat(), "artifact": None,
+    }
 
-    if mode != "SYNTHETIC" and not has_real_data and not has_kpi:
-        # Caller asked for live/paper/backtest but no real data
-        mode = "SYNTHETIC"
 
-    # ── Build return series ──
-    if has_real_data and mode != "SYNTHETIC":
-        returns = [t.pnl_pct / 100 for t in real_trades if hasattr(t, "pnl_pct")]
-        if not returns:
-            returns = [0.0] * len(real_trades)
-        monthly_rets = np.array(
-            returns[-24:] if len(returns) >= 24 else returns,
-        )
-        sample_size = len(real_trades)
-    else:
-        # SYNTHETIC — deterministic seed, clearly labelled
-        mode = "SYNTHETIC"
-        np.random.seed(42)
-        n_months = 24
-        monthly_rets = np.random.normal(0.03, 0.05, n_months)
-        monthly_rets = np.clip(monthly_rets, -0.15, 0.20)
-        sample_size = 0
+@router.get("/api/v7/performance-lab", tags=["v7-surface"])
+async def performance_lab_data(
+    source: str = Query(
+        "live",
+        description="live / paper / backtest / synthetic",
+    ),
+    strategy: str = Query("all"),
+    period: str = Query("1y"),
+):
+    """
+    v7 Performance Lab — auditable KPI dashboard.
 
+    Data priority:
+      1. TradeOutcomeRepository (persistent closed trades)
+      2. Trade-only statistics when NAV history is unavailable
+      3. Explicit SYNTHETIC demo mode — only when requested
+         or when no real data exists.
+
+    Every response carries ``mode``, ``source``, ``sample_size``,
+    ``assumptions``, and ``as_of`` for full trust/audit.
+    """
+
+    import numpy as np
+
+    mode = source.upper()
+    if mode not in {"LIVE", "PAPER", "BACKTEST", "SYNTHETIC"}:
+        raise HTTPException(422, "Unsupported performance source")
+    sample_size = 0
+    FEES_BPS = 5  # round-trip commission estimate
+    SLIPPAGE_BPS = 3  # market-impact estimate
+    TOTAL_COST_BPS = FEES_BPS + SLIPPAGE_BPS  # 8 bps per trade
+    assumptions = {
+        "gross_or_net": "net",
+        "fees_bps": FEES_BPS,
+        "slippage_bps": SLIPPAGE_BPS,
+        "total_cost_bps": TOTAL_COST_BPS,
+        "benchmark": "SPY (S&P 500 ETF)",
+    }
+
+    if mode != "SYNTHETIC":
+        real_trades = await _recent_outcomes()
+        if real_trades:
+            return _trade_summary(real_trades, strategy, period, datetime.now(timezone.utc))
+
+    mode = "SYNTHETIC"
+    monthly_rets = np.clip(np.random.RandomState(42).normal(0.03, 0.05, 24), -0.15, 0.20)
     n_months = len(monthly_rets)
 
     # Build equity curve
@@ -1096,28 +1150,8 @@ async def performance_lab_data(
     for r in monthly_rets:
         equity.append(round(equity[-1] * (1 + r), 2))
 
-    # SPY benchmark — fetch real if possible, else synthetic
-    spy_monthly = None
     benchmark_source = "SYNTHETIC"
-    if mode != "SYNTHETIC":
-        try:
-            mds = request.app.state.market_data
-            spy_df = await mds.get_history(
-                "SPY",
-                period="2y",
-                interval="1mo",
-            )
-            if spy_df is not None and len(spy_df) >= n_months:
-                c = "Close" if "Close" in spy_df.columns else "close"
-                spy_c = spy_df[c].values[-n_months - 1 :]
-                spy_monthly = np.diff(spy_c) / spy_c[:-1]
-                benchmark_source = "LIVE"
-        except Exception:
-            pass
-
-    if spy_monthly is None or len(spy_monthly) < n_months:
-        np.random.seed(99)
-        spy_monthly = np.random.normal(0.008, 0.035, n_months)
+    spy_monthly = np.random.RandomState(99).normal(0.008, 0.035, n_months)
 
     benchmark = [100.0]
     for r in spy_monthly[:n_months]:
@@ -1244,16 +1278,11 @@ async def performance_lab_data(
     alpha = ann_ret - spy_ann
     win_rate = float(np.mean(monthly_rets > 0))
 
-    # Win/loss distribution from real trades if available
-    if has_real_data and mode != "SYNTHETIC":
-        trade_rets = np.array([t.pnl_pct for t in real_trades if hasattr(t, "pnl_pct")])
-    else:
-        np.random.seed(42)
-        trade_rets = np.random.normal(2, 6, 100)
+    trade_rets = np.random.RandomState(42).normal(2, 6, 100)
     bins = list(range(-10, 16, 2))
     counts = [int(np.sum((trade_rets >= b) & (trade_rets < b + 2))) for b in bins]
 
-    # Profit factor from real trades
+    # Demo profit factor
     wins = monthly_rets[monthly_rets > 0]
     losses = monthly_rets[monthly_rets < 0]
     profit_factor = (
@@ -1285,7 +1314,7 @@ async def performance_lab_data(
         },
         "trust": {
             "mode": mode,
-            "source": ("trade_repository" if has_real_data else "synthetic_demo"),
+            "source": "synthetic_demo",
             "benchmark": "SPY",
             "benchmark_source": benchmark_source,
             "sample_size": sample_size,
@@ -1309,7 +1338,7 @@ async def performance_lab_data(
             "bins": bins,
             "counts": counts,
         },
-        "as_of": datetime.now(timezone.utc).isoformat() + "Z",
+        "as_of": datetime.now(timezone.utc).isoformat(),
     }
 
     # ── Write immutable artifact bundle (json/csv/png/md) ──
@@ -1335,6 +1364,7 @@ async def performance_lab_data(
 
 @router.get("/api/v7/strategy-portfolio-lab", tags=["v7-surface"])
 async def strategy_portfolio_lab_data(
+    request: Request,
     strategies: str = Query(
         "swing,momentum,mean_reversion",
         description="Comma-separated strategy names",
@@ -1391,7 +1421,7 @@ async def strategy_portfolio_lab_data(
 
     # ── Fallback: synthetic demo returns for unmatched strategies ──
     mode = "LIVE" if return_streams else "SYNTHETIC"
-    np.random.seed(42)
+    rng = np.random.RandomState(42)
     n_periods = {"6m": 126, "1y": 252, "2y": 504}.get(period, 252)
 
     # Strategy archetypes for synthetic demo
@@ -1410,7 +1440,7 @@ async def strategy_portfolio_lab_data(
         if sname not in return_streams:
             mu, sigma = archetypes.get(sname, (0.0006, 0.015))
             return_streams[sname] = list(
-                np.random.normal(mu, sigma, n_periods),
+                rng.normal(mu, sigma, n_periods),
             )
             if mode != "SYNTHETIC":
                 mode = "MIXED"  # some real, some synthetic
@@ -1466,7 +1496,7 @@ async def strategy_portfolio_lab_data(
                 else None
             ),
         },
-        "as_of": datetime.now(timezone.utc).isoformat() + "Z",
+        "as_of": datetime.now(timezone.utc).isoformat(),
     }
 
     # ── Write immutable research artifact ──
@@ -1489,6 +1519,7 @@ async def strategy_portfolio_lab_data(
 
 @router.get("/api/v7/options-screen", tags=["v7-surface"])
 async def options_screen_data(
+    request: Request,
     ticker: str = Query(..., description="Stock ticker"),
     strategy: str = Query(
         "auto", description="long_call / long_put / debit_spread / credit_spread / auto"
@@ -1512,7 +1543,7 @@ async def options_screen_data(
 
     # Get spot price from live_quote endpoint
     try:
-        q_resp = await live_quote(ticker)
+        q_resp = await live_quote(ticker, request)
         q = q_resp.get("quote", {})
         spot = q.get("price", 0)
         if spot <= 0:
@@ -1636,7 +1667,7 @@ async def research_artifact_list(
             surface=surface,
             limit=limit,
         ),
-        "as_of": datetime.now(timezone.utc).isoformat() + "Z",
+        "as_of": datetime.now(timezone.utc).isoformat(),
     }
 
 

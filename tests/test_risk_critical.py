@@ -145,7 +145,7 @@ class TestConfidenceEngine:
         ind = compute_indicators(close, vol)
         result = compute_4layer_confidence(
             close, ind["sma20"], ind["sma50"], ind["sma200"],
-            ind["rsi"], ind["atr_pct"], ind["vol_ratio"],
+            ind["rsi14"], ind["atr_pct"], ind["vol_ratio"],
             idx=len(close) - 1, volume=vol, regime_trending=True,
         )
         for key in ("composite", "grade", "thesis", "timing", "execution", "data"):
@@ -160,7 +160,7 @@ class TestConfidenceEngine:
             ind = compute_indicators(close, vol)
             result = compute_4layer_confidence(
                 close, ind["sma20"], ind["sma50"], ind["sma200"],
-                ind["rsi"], ind["atr_pct"], ind["vol_ratio"],
+                ind["rsi14"], ind["atr_pct"], ind["vol_ratio"],
                 idx=len(close) - 1, volume=vol, regime_trending=(trend == "up"),
             )
             c = result["composite"]
@@ -179,13 +179,13 @@ class TestConfidenceEngine:
 
         score_up = compute_4layer_confidence(
             close_up, ind_up["sma20"], ind_up["sma50"], ind_up["sma200"],
-            ind_up["rsi"], ind_up["atr_pct"], ind_up["vol_ratio"],
+            ind_up["rsi14"], ind_up["atr_pct"], ind_up["vol_ratio"],
             idx=i, volume=vol_up, regime_trending=True,
         )["composite"]
 
         score_dn = compute_4layer_confidence(
             close_dn, ind_dn["sma20"], ind_dn["sma50"], ind_dn["sma200"],
-            ind_dn["rsi"], ind_dn["atr_pct"], ind_dn["vol_ratio"],
+            ind_dn["rsi14"], ind_dn["atr_pct"], ind_dn["vol_ratio"],
             idx=i, volume=vol_dn, regime_trending=False,
         )["composite"]
 
@@ -203,7 +203,7 @@ class TestConfidenceEngine:
         i = 199
         kwargs = dict(
             close=close, sma20=ind["sma20"], sma50=ind["sma50"], sma200=ind["sma200"],
-            rsi=ind["rsi"], atr_pct=ind["atr_pct"], vol_ratio=ind["vol_ratio"],
+            rsi=ind["rsi14"], atr_pct=ind["atr_pct"], vol_ratio=ind["vol_ratio"],
             idx=i, volume=vol, regime_trending=True,
         )
         base = compute_4layer_confidence(**kwargs)["composite"]
@@ -242,7 +242,7 @@ class TestRegimeGating:
         i = 199
         base_kwargs = dict(
             close=close, sma20=ind["sma20"], sma50=ind["sma50"], sma200=ind["sma200"],
-            rsi=ind["rsi"], atr_pct=ind["atr_pct"], vol_ratio=ind["vol_ratio"],
+            rsi=ind["rsi14"], atr_pct=ind["atr_pct"], vol_ratio=ind["vol_ratio"],
             idx=i, volume=vol, regime_trending=True,
         )
         normal = compute_4layer_confidence(**base_kwargs)["composite"]

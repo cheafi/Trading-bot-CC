@@ -41,7 +41,7 @@ from typing import Any, Dict, List, Optional
 
 import pandas as pd
 
-from src.core.trading_calendar import EXCHANGE_TZ, is_trading_day, trading_days_between
+from src.core.trading_calendar import EXCHANGE_TZ, is_trading_day, session_close, trading_days_between
 
 logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 
@@ -108,7 +108,8 @@ def recent_us_closes(frame: Optional[pd.DataFrame]) -> pd.Series:
     last = frame.index[-1].date()
     now = datetime.now(EXCHANGE_TZ)
     today = now.date()
-    allowance = int(not is_trading_day(today) or now.hour < 16)
+    close = session_close(today)
+    allowance = int(close is None or now.hour < close.hour)
     if pd.isna(last) or last > today or not is_trading_day(last):
         return empty
     if trading_days_between(last, today) > allowance:

@@ -424,9 +424,9 @@ class TestExpertCouncilV2:
 
     @pytest.fixture
     def council_func(self):
-        from src.api.main import _run_expert_council
+        from src.api.live_analytics import run_expert_council
 
-        return _run_expert_council
+        return run_expert_council
 
     @pytest.fixture
     def market(self):
