@@ -227,6 +227,7 @@ def grade_strategy_evidence(
         t
         for t in (trades or [])
         if isinstance(t.r_multiple, (int, float))
+        and not isinstance(t.r_multiple, bool)
         and not math.isnan(t.r_multiple)
         and not math.isinf(t.r_multiple)
     ]
@@ -242,7 +243,7 @@ def grade_strategy_evidence(
     rs = [float(t.r_multiple) for t in records]
     wins = [r for r in rs if r > 0]
     losses = [r for r in rs if r <= 0]
-    oos = sum(1 for t in records if t.out_of_sample)
+    oos = sum(1 for t in records if t.out_of_sample is True)
 
     gross_profit = sum(wins)
     gross_loss = abs(sum(losses))
@@ -279,6 +280,13 @@ def grade_strategy_evidence(
         report.grade = EvidenceGrade.FAILED_VALIDATION
         report.reason_codes = failures
         return report
+
+    # Preserve the full ledger's loss veto above. For a mixed ledger, only
+    # held-out outcomes can establish an actionable grade and its metrics.
+    if require_out_of_sample and 0 < oos < n:
+        return grade_strategy_evidence(
+            (t for t in records if t.out_of_sample is True), strategy_id=strategy_id
+        )
 
     # --- Sample-size gates. ---
     if n < MIN_SAMPLE_PRELIMINARY:

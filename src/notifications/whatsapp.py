@@ -7,6 +7,7 @@ from typing import Any, List
 import aiohttp
 
 from src.core.config import get_settings
+from src.notifications.alert_gate import SignalDelivery
 from src.notifications.formatter import SignalNarrativeFormatter
 
 settings = get_settings()
@@ -21,6 +22,7 @@ class WhatsAppNotifier:
         self.whatsapp_from = settings.twilio_whatsapp_from
         self.whatsapp_to = settings.whatsapp_to
         self.logger = logging.getLogger(__name__)
+        self._delivery = SignalDelivery()
         self._formatter = SignalNarrativeFormatter()
 
     @property
@@ -54,8 +56,11 @@ class WhatsAppNotifier:
             return False
 
     async def send_signal(self, signal: Any) -> bool:
-        msg = self._formatter.format_signal(signal, as_html=False)
-        return await self.send_message(msg)
+        async def deliver():
+            msg = self._formatter.format_signal(signal, as_html=False)
+            return await self.send_message(msg)
+
+        return await self._delivery.send(signal, deliver)
 
     async def send_signals_batch(self, signals: List[Any]) -> int:
         if not signals:

@@ -106,7 +106,7 @@ async def test_load_playbook_signals_tops_up_below_target(monkeypatch):
 
 def test_raw_brief_without_normalize_scores_avoid():
     """Regression: raw brief rows must not enter pipeline unscored."""
-    regime = {"should_trade": True, "trend": "SIDEWAYS", "vix": 18}
+    regime = {"verified": True, "should_trade": True, "trend": "SIDEWAYS", "vix": 18}
     raw = [_sample_brief_row()]
     results = SectorPipeline().process_batch(raw, regime)
     acts = {refine_action(_PipelineWrap(r)) for r in results}
@@ -114,7 +114,7 @@ def test_raw_brief_without_normalize_scores_avoid():
 
 
 def test_normalized_brief_produces_watch_pool():
-    regime = {"should_trade": True, "trend": "SIDEWAYS", "vix": 18}
+    regime = {"verified": True, "should_trade": True, "trend": "SIDEWAYS", "vix": 18}
     signals = load_brief_pipeline_signals(
         {
             "actionable": [_sample_brief_row()],

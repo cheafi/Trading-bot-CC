@@ -21,6 +21,8 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 
+from src.core.regime_gate import explicit_bool
+
 logger = logging.getLogger(__name__)
 
 
@@ -44,11 +46,11 @@ class RegimeState:
     neutral_range: float = 0.334
     risk_off_downtrend: float = 0.333
     entropy: float = 1.0
-    should_trade: bool = True
+    should_trade: bool = False
     confidence: float = 0.334
 
     # Sizing scalar (Sprint 34: graduated, not binary)
-    size_scalar: float = 1.0
+    size_scalar: float = 0.0
 
     # Raw inputs
     vix: float = 18.0
@@ -59,6 +61,7 @@ class RegimeState:
     timestamp: str = ""
     # True when no classification ran; the raw inputs above are placeholders.
     synthetic: bool = False
+    verified: bool = False
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dict for backward compatibility."""
@@ -95,9 +98,9 @@ def unavailable_regime() -> RegimeState:
 def stale_regime(state: Any) -> Any:
     """Copy of an expired cached regime: still displayable, never tradeable."""
     if isinstance(state, dict):
-        return {**state, "should_trade": False, "stale": True}
+        return {**state, "should_trade": False, "verified": False, "size_scalar": 0.0, "stale": True}
     return replace(
-        state, should_trade=False, no_trade_reason="REGIME_STALE", size_scalar=0.0
+        state, should_trade=False, verified=False, no_trade_reason="REGIME_STALE", size_scalar=0.0
     )
 
 
@@ -178,7 +181,7 @@ class RegimeRouter:
             self.no_trade_entropy = no_trade_entropy or 1.35
             self.min_confidence = min_confidence or 0.40
 
-    def classify(self, market_data: Dict[str, Any]) -> Dict[str, Any]:
+    def classify(self, market_data: Dict[str, Any]) -> RegimeState:
         """
         Produce a probabilistic regime assessment.
 
@@ -189,14 +192,24 @@ class RegimeRouter:
         Returns:
             RegimeState-compatible dict with probabilities and flags.
         """
-        vix = market_data.get("vix", 18.0)
-        spy_ret = market_data.get("spy_return_20d", 0.0)
-        breadth = market_data.get("breadth_pct", 0.50)
-        hy_spread = market_data.get(
-            "hy_spread", 0.0
-        )  # percentage points (e.g. 3.5 = 350bps)
+        if not market_data or market_data.get("data_source") == "defaults":
+            return unavailable_regime()
+        if any(explicit_bool(market_data.get(key, False)) is not False for key in ("synthetic", "stale")):
+            return unavailable_regime()
+        if "verified" in market_data and explicit_bool(market_data["verified"]) is not True:
+            return unavailable_regime()
+        vix = market_data.get("vix")
+        spy_ret = market_data.get("spy_return_20d")
+        breadth = market_data.get("breadth_pct")
+        hy_spread = market_data.get("hy_spread", 0.0)
         realized_vol = market_data.get("realized_vol_20d", 0.15)
         vix_term_slope = market_data.get("vix_term_slope", 0.0)
+        inputs = (vix, spy_ret, breadth, hy_spread, realized_vol, vix_term_slope)
+        if any(isinstance(x, bool) or not isinstance(x, (int, float, np.integer, np.floating))
+               or not math.isfinite(x) for x in inputs):
+            return unavailable_regime()
+        if vix <= 0 or spy_ret <= -1 or not 0 <= breadth <= 1 or realized_vol < 0:
+            return unavailable_regime()
 
         # ── Compute soft scores for each regime bucket ────────────
         # Risk-on uptrend signals
@@ -369,6 +382,7 @@ class RegimeRouter:
             risk_off_downtrend=round(risk_off_prob, 3),
             entropy=round(entropy, 3),
             should_trade=should_trade,
+            verified=True,
             confidence=round(max_prob, 3),
             # Sizing
             size_scalar=size_scalar,

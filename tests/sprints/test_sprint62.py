@@ -327,7 +327,7 @@ class TestBugFixes(unittest.TestCase):
         conf = ConfidenceBreakdown()
         conf.final = 0.25
         conf.label = "LOW"
-        decision = mapper.decide(fit, conf, sector, {"should_trade": True})
+        decision = mapper.decide(fit, conf, sector, {"verified": True, "should_trade": True})
         self.assertEqual(decision.action, Action.NO_TRADE)
         self.assertIn("too low", decision.rationale)
 

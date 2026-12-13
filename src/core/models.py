@@ -1404,6 +1404,7 @@ class RegimeState(BaseModel):
     neutral_range: float = 0.0
     risk_off_downtrend: float = 0.0
     entropy: float = 1.0
+    verified: bool = False
     should_trade: bool = False
     confidence: float = 0.0
     vix: float = 0.0

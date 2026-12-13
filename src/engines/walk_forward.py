@@ -139,10 +139,11 @@ def _brief_rs_leader_signal(
     vol = df[c["Volume"]]
     if bench is None:
         return pd.Series(False, index=df.index)
-    spy = bench.reindex(df.index).ffill()
+    spy = bench.reindex(df.index)
     rs = (close / close.shift(62) - 1 - (spy / spy.shift(62) - 1)) * 100
     near_high = close >= p["near_high_frac"] * close.rolling(252, min_periods=1).max()
-    vol_ratio = vol / vol.shift(1).rolling(20).mean()
+    prior_volume = vol.shift(1).rolling(20).mean()
+    vol_ratio = vol / prior_volume.where(prior_volume > 0)
     sig = (rs >= p["rs_min"]) & near_high & (vol_ratio >= p["vol_ratio_min"])
     return sig.fillna(False).astype(bool)
 
@@ -220,10 +221,10 @@ def simulate_trades(
         for j in range(e, last + 1):
             if j > e and o[j] <= stop:
                 exit_i, exit_px, reason = j, o[j], "stop_gap"
-            elif lo[j] <= stop:
-                exit_i, exit_px, reason = j, stop, "stop"
             elif j > e and o[j] >= target:
                 exit_i, exit_px, reason = j, o[j], "target_gap"
+            elif lo[j] <= stop:
+                exit_i, exit_px, reason = j, stop, "stop"
             elif h[j] >= target:
                 exit_i, exit_px, reason = j, target, "target"
             if exit_i is not None:

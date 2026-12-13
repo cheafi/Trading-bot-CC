@@ -19,6 +19,8 @@ from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Request
 
+from src.core.trading_calendar import EXCHANGE_TZ
+from src.services.market_data import close_return, recent_us_closes
 from src.services.regime_service import get_regime
 
 # NOTE: market-intel routes are intentionally unauthenticated.
@@ -100,7 +102,7 @@ async def market_intel_breadth(request: Request):
         breadth = {}
 
     return {
-        "breadth": breadth or {},
+        "breadth": breadth if breadth is not None else {},
         "as_of": datetime.now(timezone.utc).isoformat() + "Z",
     }
 
@@ -111,19 +113,16 @@ async def market_intel_spy_return(request: Request):
     mds = request.app.state.market_data
     periods: Dict[str, Any] = {}
 
-    async def _ret(period: str, label: str):
-        try:
-            r = await mds.get_spy_return(period=period)
-            periods[label] = round(r * 100, 2) if r else None
-        except Exception:
-            periods[label] = None
-
-    await asyncio.gather(
-        _ret("5d", "1w_pct"),
-        _ret("1mo", "1m_pct"),
-        _ret("3mo", "3m_pct"),
-        _ret("ytd", "ytd_pct"),
-    )
+    labels = {"1w_pct": 5, "1m_pct": 21, "3m_pct": 63}
+    df = await mds.get_history("SPY", period="2y", interval="1d")
+    closes = recent_us_closes(df)
+    for label, sessions in labels.items():
+        value = close_return(closes, sessions)
+        periods[label] = round(value * 100, 2) if value is not None else None
+    year = datetime.now(EXCHANGE_TZ).year
+    previous = closes[closes.index.year < year] if not closes.empty else closes
+    ytd = close_return(closes, len(closes) - len(previous)) if len(previous) else None
+    periods["ytd_pct"] = round(ytd * 100, 2) if ytd is not None else None
 
     return {
         "spy_returns": periods,

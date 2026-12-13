@@ -14,8 +14,8 @@ from fastapi.testclient import TestClient
 from src.api.routers import dossier
 from src.services import strategy_health_service as shs
 
-VERIFIED_REGIME = {"should_trade": True, "synthetic": False, "vix": 15.0}
-SYNTHETIC_REGIME = {"should_trade": True, "synthetic": True, "vix": 18.0}
+VERIFIED_REGIME = {"verified": True, "should_trade": True, "synthetic": False, "vix": 15.0}
+SYNTHETIC_REGIME = {"verified": True, "should_trade": True, "synthetic": True, "vix": 18.0}
 
 
 def _bars(n=90, last_ts=None):

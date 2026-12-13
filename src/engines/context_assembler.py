@@ -133,11 +133,11 @@ class ContextAssembler:
         if cached is not None:
             return cached
 
-        # Safe defaults — used only when *everything* fails
+        # Preserve missing required inputs so classification can withhold entries.
         state: Dict[str, Any] = {
-            "vix": 18.0,
-            "spy_return_20d": 0.0,
-            "breadth_pct": 0.50,
+            "vix": None,
+            "spy_return_20d": None,
+            "breadth_pct": None,
             "hy_spread": 0.0,
             "realized_vol_20d": 0.15,
             "vix_term_slope": 0.0,
@@ -208,29 +208,31 @@ class ContextAssembler:
             logger.debug("yfinance not installed — skipping live market state")
             return None
 
+        from src.services.market_data import close_return, recent_us_closes
+
         result: Dict[str, Any] = {}
 
         # ── VIX ──────────────────────────────────────────────
         try:
             vix = yf.Ticker("^VIX")
             vix_hist = vix.history(period="5d")
-            if len(vix_hist) > 0:
-                result["vix"] = round(float(vix_hist["Close"].iloc[-1]), 2)
+            closes = recent_us_closes(vix_hist)
+            if not closes.empty:
+                result["vix"] = round(float(closes.iloc[-1]), 2)
         except Exception as e:
             logger.debug("VIX fetch error: %s", e)
 
         # ── SPY return + realized vol ────────────────────────
         try:
             spy = yf.Ticker("SPY")
-            spy_hist = spy.history(period="30d")
-            if len(spy_hist) >= 20:
-                closes = spy_hist["Close"]
-                # 20-day return (%)
-                ret_20d = (closes.iloc[-1] / closes.iloc[-20] - 1) * 100
-                result["spy_return_20d"] = round(float(ret_20d), 2)
+            spy_hist = spy.history(period="3mo")
+            closes = recent_us_closes(spy_hist)
+            ret_20d = close_return(closes, 20)
+            if ret_20d is not None:
+                result["spy_return_20d"] = ret_20d
 
                 # 20-day realized volatility (annualised)
-                daily_returns = closes.pct_change().dropna().tail(20)
+                daily_returns = closes.pct_change(fill_method=None).dropna().tail(20)
                 if len(daily_returns) >= 10:
                     import math
                     rvol = float(daily_returns.std() * math.sqrt(252))
@@ -244,22 +246,22 @@ class ContextAssembler:
             sectors = ["XLK", "XLF", "XLV", "XLY", "XLP", "XLE", "XLI", "XLU", "XLB"]
             above = 0
             checked = 0
-            data = yf.download(sectors, period="60d", progress=False, group_by="ticker", threads=True)
+            data = yf.download(sectors, period="3mo", progress=False, group_by="ticker", threads=True)
             for etf in sectors:
                 try:
                     if len(sectors) > 1:
                         df = data[etf]
                     else:
                         df = data
-                    closes = df["Close"].dropna()
-                    if len(closes) >= 50:
+                    closes = recent_us_closes(df)
+                    if len(closes) >= 50 and closes.iloc[-50:].between(0, float("inf"), inclusive="neither").all():
                         sma50 = closes.rolling(50).mean().iloc[-1]
                         if closes.iloc[-1] > sma50:
                             above += 1
                         checked += 1
                 except (KeyError, IndexError):
                     continue
-            if checked > 0:
+            if checked == len(sectors):
                 result["breadth_pct"] = round(above / checked, 2)
         except Exception as e:
             logger.debug("Breadth fetch error: %s", e)

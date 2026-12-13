@@ -18,7 +18,7 @@ from src.engines.daily_decision_engine import DailyDecisionEngine
 def _tradeable_regime() -> dict:
     return {
         "regime": "RISK_ON",
-        "should_trade": True,
+        "verified": True, "should_trade": True,
         "risk_on_uptrend": 0.7,
         "neutral_range": 0.2,
         "risk_off_downtrend": 0.1,
@@ -58,7 +58,7 @@ def _base_candidate(**overrides) -> dict:
 
 def test_pipeline_no_candidates_no_trade() -> None:
     eng = DailyDecisionEngine()
-    out = eng.build([], regime={"regime": "NEUTRAL", "should_trade": True})
+    out = eng.build([], regime={"regime": "NEUTRAL", "verified": True, "should_trade": True})
     assert out.no_trade is True
     assert out.decisions == []
     assert out.top_3 == []

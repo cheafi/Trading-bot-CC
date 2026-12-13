@@ -26,6 +26,8 @@ from src.services.regime_service import RegimeService
         {"should_trade": True, "synthetic": True},
         {"should_trade": True, "verified": False},
         {"should_trade": True, "stale": True},
+        {"should_trade": True},
+        {"should_trade": True, "verified": True, "stale": np.bool_(True)},
         SimpleNamespace(),
         SimpleNamespace(should_trade=True, synthetic=True),
     ],
@@ -37,10 +39,9 @@ def test_denies_missing_synthetic_or_unverified(regime):
 @pytest.mark.parametrize(
     "regime",
     [
-        {"should_trade": True},
         {"should_trade": True, "synthetic": False, "verified": True},
-        {"should_trade": np.bool_(True)},
-        SimpleNamespace(should_trade=True),
+        {"should_trade": np.bool_(True), "verified": True},
+        SimpleNamespace(should_trade=True, verified=True),
     ],
 )
 def test_allows_only_explicit_real_permission(regime):
@@ -185,7 +186,9 @@ class TestDailyDecisionRegime:
         from src.api.routers import daily_decision as dd
 
         assert dd._regime_tradeable({}) is False
-        assert dd._regime_tradeable({"should_trade": True, "vix": 15.0}) is True
+        assert dd._regime_tradeable({"should_trade": True, "vix": 15.0}) is False
+        assert dd._regime_tradeable({"verified": True, "should_trade": True, "vix": 15.0}) is True
+        assert dd._regime_tradeable({"verified": True, "should_trade": True}) is False
 
     def test_last_good_snapshot_never_permits_trading(self, tmp_path, monkeypatch):
         import json

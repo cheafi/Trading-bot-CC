@@ -196,7 +196,7 @@ def test_portfolio_gate_downgrades_trade():
             for i in range(10)
         ],
     }
-    regime = {"should_trade": True, "trend": "BULLISH", "vix": 15}
+    regime = {"verified": True, "should_trade": True, "trend": "BULLISH", "vix": 15}
 
     result = pipeline.process(signal, regime)
     if result.decision.action == "TRADE":
@@ -269,7 +269,7 @@ def test_fit_scorer_uses_structure_data():
     }
 
     sector = clf.classify("NVDA", sig_good)
-    regime = {"should_trade": True, "trend": "BULLISH", "vix": 15}
+    regime = {"verified": True, "should_trade": True, "trend": "BULLISH", "vix": 15}
     scores = scorer.score(sig_good, sector, regime)
 
     assert scores.setup_quality >= 7.0, \
@@ -318,13 +318,13 @@ def test_regime_modifier_in_sector_fit():
     sector = clf.classify("NVDA", sig)
 
     # BULLISH regime
-    regime_bull = {"should_trade": True, "trend": "BULLISH", "vix": 15}
+    regime_bull = {"verified": True, "should_trade": True, "trend": "BULLISH", "vix": 15}
     scores_bull = scorer.score(sig, sector, regime_bull)
 
     # CRISIS regime
     clf.clear_cache()
     sector2 = clf.classify("NVDA", sig)
-    regime_crisis = {"should_trade": True, "trend": "CRISIS", "vix": 35}
+    regime_crisis = {"verified": True, "should_trade": True, "trend": "CRISIS", "vix": 35}
     scores_crisis = scorer.score(sig, sector2, regime_crisis)
 
     assert scores_crisis.sector_fit < scores_bull.sector_fit, \
@@ -357,7 +357,7 @@ def test_pipeline_end_to_end():
         "is_extended": False,
         "base_depth_pct": 10,
     }
-    regime = {"should_trade": True, "trend": "BULLISH", "vix": 16}
+    regime = {"verified": True, "should_trade": True, "trend": "BULLISH", "vix": 16}
 
     result = pipeline.process(signal, regime)
     d = result.to_dict()

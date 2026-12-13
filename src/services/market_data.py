@@ -33,11 +33,15 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import random
 import time
+from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
+
+from src.core.trading_calendar import EXCHANGE_TZ, is_trading_day, trading_days_between
 
 logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 
@@ -93,6 +97,37 @@ class _CacheEntry:
 
 
 # ── main service class ────────────────────────────────────────────────────────
+
+def recent_us_closes(frame: Optional[pd.DataFrame]) -> pd.Series:
+    """Daily US bars for current decisions. Allow the preceding session before close."""
+    empty = pd.Series(dtype=float)
+    if frame is None or frame.empty or not isinstance(frame.index, pd.DatetimeIndex):
+        return empty
+    if not frame.index.is_monotonic_increasing or not frame.index.is_unique:
+        return empty
+    last = frame.index[-1].date()
+    now = datetime.now(EXCHANGE_TZ)
+    today = now.date()
+    allowance = int(not is_trading_day(today) or now.hour < 16)
+    if pd.isna(last) or last > today or not is_trading_day(last):
+        return empty
+    if trading_days_between(last, today) > allowance:
+        return empty
+    column = frame.get("Close", frame.get("close"))
+    if not isinstance(column, pd.Series):
+        return empty
+    return pd.to_numeric(column, errors="coerce").astype(float)
+
+
+def close_return(closes: pd.Series, sessions: int) -> Optional[float]:
+    """Fractional close-to-close return over exactly N price intervals."""
+    if sessions < 1 or len(closes) <= sessions:
+        return None
+    start, end = closes.iloc[-1 - sessions], closes.iloc[-1]
+    if not all(math.isfinite(x) and x > 0 for x in closes.iloc[-1 - sessions:]):
+        return None
+    return round(float(end / start - 1), 6)
+
 
 class MarketDataService:
     """
@@ -263,25 +298,20 @@ class MarketDataService:
 
     # ── market-state helpers (used by ContextAssembler / regime) ────────────
 
-    async def get_vix(self) -> float:
-        """Return current VIX level.  Cached via standard get_history TTL."""
-        q = await self.get_quote("^VIX")
-        return q["price"] if q else 18.0
+    async def get_vix(self) -> Optional[float]:
+        closes = recent_us_closes(await self.get_history("^VIX", period="1mo", interval="1d"))
+        if closes.empty:
+            return None
+        value = float(closes.iloc[-1])
+        return value if math.isfinite(value) and value > 0 else None
 
-    async def get_spy_return(self, window: int = 20) -> float:
-        """Return SPY % return over *window* trading days."""
-        df = await self.get_history("SPY", period="3mo", interval="1d")
-        if df is None or len(df) < window:
-            return 0.0
-        try:
-            close = df["Close"]
-            ret = (float(close.iloc[-1]) / float(close.iloc[-window]) - 1)
-            return round(ret, 4)
-        except Exception:
-            return 0.0
+    async def get_spy_return(self, window: int = 20) -> Optional[float]:
+        period = "3mo" if window <= 21 else "1y"
+        closes = recent_us_closes(await self.get_history("SPY", period=period, interval="1d"))
+        return close_return(closes, window)
 
-    async def get_market_breadth(self) -> float:
-        """Approximate breadth: fraction of 11 sector ETFs above SMA(20)."""
+    async def get_market_breadth(self) -> Optional[float]:
+        """Fraction of sector ETFs above SMA(20), only with all 11 sectors present."""
         sectors = ["XLK", "XLF", "XLV", "XLE", "XLI", "XLY",
                     "XLP", "XLU", "XLRE", "XLC", "XLB"]
         above = 0
@@ -294,14 +324,16 @@ class MarketDataService:
             if isinstance(df, Exception) or df is None or len(df) < 20:
                 continue
             try:
-                close = df["Close"]
+                close = recent_us_closes(df)
+                if len(close) < 20 or not close.iloc[-20:].map(lambda x: math.isfinite(x) and x > 0).all():
+                    continue
                 sma20 = float(close.rolling(20).mean().iloc[-1])
                 total += 1
                 if float(close.iloc[-1]) > sma20:
                     above += 1
             except Exception:
                 continue
-        return round(above / total, 2) if total > 0 else 0.50
+        return round(above / total, 2) if total == len(sectors) else None
 
     async def get_market_state(self) -> Dict[str, Any]:
         """

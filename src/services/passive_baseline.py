@@ -102,7 +102,7 @@ def build_passive_baseline_strip(
 async def fetch_live_baseline_returns(window: int = 20) -> Dict[str, Optional[float]]:
     """Try market_data for SPY/QQQ/RSP 20d returns; fall back to None."""
     try:
-        from src.services.market_data import MarketDataService  # noqa: PLC0415
+        from src.services.market_data import MarketDataService, close_return, recent_us_closes
 
         svc = MarketDataService()
 
@@ -111,10 +111,7 @@ async def fetch_live_baseline_returns(window: int = 20) -> Dict[str, Optional[fl
                 if sym == "SPY":
                     return await svc.get_spy_return(window)
                 df = await svc.get_history(sym, period="3mo", interval="1d")
-                if df is None or len(df) < window:
-                    return None
-                close = df["Close"]
-                return round(float(close.iloc[-1]) / float(close.iloc[-window]) - 1, 4)
+                return close_return(recent_us_closes(df), window)
             except Exception:
                 return None
 
