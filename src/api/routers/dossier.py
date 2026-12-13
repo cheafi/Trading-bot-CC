@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from src.core.regime_gate import regime_allows_trading
+from src.core.regime_gate import regime_allows_trading, regime_is_verified
 
 logger = logging.getLogger(__name__)
 
@@ -108,12 +108,7 @@ def _conviction_tier(score: float) -> str:
 
 
 def _regime_verified(regime: Dict[str, Any]) -> bool:
-    return (
-        regime.get("synthetic") is not True
-        and regime.get("verified") is not False
-        and regime.get("stale") is not True
-        and isinstance(regime.get("should_trade"), bool)
-    )
+    return regime_is_verified(regime)
 
 
 def _build_dossier(ticker: str) -> Dict[str, Any]:

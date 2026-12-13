@@ -356,7 +356,7 @@ def assess_signal_quality(
     }
     if out["section"] is None:
         return out
-    if brief_date is None:
+    if brief_date is None or brief_date > today:
         out["status"] = "STALE"
         return out
     age = trading_days_between(brief_date, today)

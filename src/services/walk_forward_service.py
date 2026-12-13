@@ -18,6 +18,7 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Optional
 
+from src.engines.strategy_evidence import MIN_SAMPLE_VALIDATED
 from src.engines.walk_forward import RULES, CostModel, walk_forward_report
 
 logger = logging.getLogger(__name__)
@@ -133,6 +134,14 @@ def load(
     evidence = report.get("evidence")
     if not isinstance(evidence, dict) or not evidence.get("grade"):
         return None
+    if evidence["grade"] == "VALIDATED":
+        counts = (report.get("trades"), evidence.get("sample_size"), evidence.get("out_of_sample_count"))
+        if (report.get("point_in_time_universe") is not True
+                or evidence.get("actionable") is not True
+                or evidence.get("strategy_id") != strategy_id
+                or any(type(n) is not int or n < MIN_SAMPLE_VALIDATED for n in counts)
+                or len(set(counts)) != 1):
+            return None
     if evidence["grade"] != "NO_BACKTEST":
         try:
             oldest = date.fromisoformat(report["oldest_input_end"])

@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
+
+from src.core.regime_gate import regime_allows_trading
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
@@ -152,17 +154,12 @@ def normalize_regime_state(regime: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         out["regime"] = "UNKNOWN"
     else:
         out["regime"] = label
-    if "should_trade" not in out:
-        out["should_trade"] = False
-    else:
-        out["should_trade"] = bool(out["should_trade"])
+    out["should_trade"] = regime_allows_trading(out)
     return out
 
 
 def regime_allows_new_entries(regime: Dict[str, Any]) -> bool:
-    if "should_trade" not in regime:
-        return False
-    if not regime.get("should_trade"):
+    if not regime_allows_trading(regime):
         return False
     label = str(regime.get("regime") or "").upper()
     if not label or label == "UNKNOWN":

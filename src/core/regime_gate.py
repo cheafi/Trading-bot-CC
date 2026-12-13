@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-__all__ = ["regime_allows_trading"]
+__all__ = ["regime_allows_trading", "regime_is_verified"]
 
 
 def _read(regime: Any, key: str) -> Any:
@@ -23,21 +23,29 @@ def _read(regime: Any, key: str) -> Any:
     return getattr(regime, key, None)
 
 
-def regime_allows_trading(regime: Any) -> bool:
-    """True only for an explicit, non-synthetic, non-unverified permission."""
-    if regime is None:
-        return False
-    if _read(regime, "synthetic") is True:
-        return False
-    if _read(regime, "verified") is False:
-        return False
-    if _read(regime, "stale") is True:
-        return False
-    value = _read(regime, "should_trade")
-    # Only a real boolean grants permission: NaN, 1.0 or "false" must not.
+def explicit_bool(value: Any) -> bool | None:
     if isinstance(value, bool):
         return value
     t = type(value)
     if t.__module__ == "numpy" and t.__name__ in ("bool_", "bool"):
         return bool(value)
-    return False
+    return None
+
+
+def regime_is_verified(regime: Any) -> bool:
+    """Validate provenance independently of a risk-off decision."""
+    if explicit_bool(_read(regime, "verified")) is not True:
+        return False
+    for key in ("synthetic", "stale"):
+        flag = _read(regime, key)
+        if flag is not None and explicit_bool(flag) is not False:
+            return False
+    return explicit_bool(_read(regime, "should_trade")) is not None
+
+
+def regime_allows_trading(regime: Any) -> bool:
+    """True only for an explicit, non-synthetic, non-unverified permission."""
+    return (
+        regime_is_verified(regime)
+        and explicit_bool(_read(regime, "should_trade")) is True
+    )

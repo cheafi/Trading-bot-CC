@@ -28,7 +28,7 @@ def _fresh_ts(minutes_ago: float = 2.0) -> str:
 
 
 def _tradeable_regime() -> dict:
-    return {"regime": "RISK_ON", "should_trade": True, "entropy": 0.4}
+    return {"regime": "RISK_ON", "verified": True, "should_trade": True, "entropy": 0.4}
 
 
 def test_daily_bar_provenance_from_series() -> None:

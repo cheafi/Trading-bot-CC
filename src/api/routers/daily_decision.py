@@ -93,7 +93,7 @@ def _regime_tradeable(regime: Dict[str, Any]) -> bool:
     if not regime_allows_trading(regime):
         return False
     vix = _as_float(regime.get("vix"))
-    if vix >= 28:
+    if not 0 < vix < 28:
         return False
     tradeability = str(regime.get("tradeability") or "").upper()
     if tradeability in {"NO_TRADE", "WAIT"}:

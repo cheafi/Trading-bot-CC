@@ -264,3 +264,21 @@ def test_windows_costs_and_missing_data():
     assert no_bench["evidence"]["reason_codes"] == ["NO_BENCHMARK_DATA"]
     short = walk_forward_report({"AAA": _random_walk(n=100)}, _every_n_rule(4))
     assert short["evidence"]["reason_codes"] == ["HISTORY_SHORTER_THAN_TRAIN_WINDOW"]
+
+
+def test_opening_target_precedes_later_stop():
+    df = _flat()
+    df.loc[df.index[22], ["Open", "High", "Low"]] = [103, 104, 98]
+    trade = simulate_trades(df, _signal_at(df, 20), P)[0]
+    assert (trade.exit_reason, trade.exit_raw) == ("target_gap", 103)
+
+
+def test_missing_benchmark_or_zero_volume_cannot_trigger():
+    df = _flat(80)
+    df.loc[df.index[-1], ["Close", "Volume"]] = [130, 2e6]
+    spy = pd.Series(100., index=df.index)
+    rule = wf.RULES["brief_rs_leader_v1"]
+    assert rule.signal(df, spy, rule.param_grid[0]).iloc[-1]
+    assert not rule.signal(df, spy.iloc[:-1], rule.param_grid[0]).iloc[-1]
+    df.loc[df.index[:-1], "Volume"] = 0
+    assert not rule.signal(df, spy, rule.param_grid[0]).iloc[-1]

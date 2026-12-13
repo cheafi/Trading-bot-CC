@@ -156,7 +156,7 @@ class StrategyRow:
 
 
 def _parse_dt(s: str) -> datetime | None:
-    if not s:
+    if not isinstance(s, str) or not s:
         return None
     try:
         # Accept both 'Z' and '+00:00' suffixes; bare ISO assumed UTC
@@ -214,27 +214,22 @@ def load_per_strategy(
                 skipped += 1
                 continue
             n_total += 1
-            exit_dt = _parse_dt(t.get("exit_time") or t.get("entry_time") or "")
+            if not isinstance(t, dict):
+                skipped += 1
+                continue
+            exit_dt = _parse_dt(t.get("exit_time") or t.get("closed_at") or t.get("entry_time"))
             if cutoff is not None and (exit_dt is None or exit_dt < cutoff):
                 continue
             n_in_window += 1
             sid = str(t.get("strategy_id") or "unknown")
-            # Use r_multiple as the per-trade return unit (risk-normalized);
-            # fall back to pnl_pct/100 if missing.
-            r = t.get("r_multiple")
-            if r is None:
-                pp = t.get("pnl_pct")
-                if pp is None:
-                    skipped += 1
-                    continue
-                try:
-                    r = float(pp) / 100.0
-                except (TypeError, ValueError):
-                    skipped += 1
-                    continue
+            # Percentage P&L cannot be expressed in R without initial risk.
+            raw_r = t.get("r_multiple")
             try:
-                r = float(r)
-            except (TypeError, ValueError):
+                r = float(raw_r)
+            except (TypeError, ValueError, OverflowError):
+                skipped += 1
+                continue
+            if isinstance(raw_r, bool) or not math.isfinite(r):
                 skipped += 1
                 continue
             row = rows.setdefault(sid, StrategyRow(strategy_id=sid))

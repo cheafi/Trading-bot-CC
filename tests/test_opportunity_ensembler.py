@@ -65,6 +65,7 @@ class FakeRec:
 
 def normal_regime():
     return {
+        "verified":            True,
         "should_trade":        True,
         "entropy":             0.3,
         "risk_on_uptrend":     0.7,

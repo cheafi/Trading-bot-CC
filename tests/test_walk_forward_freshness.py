@@ -33,11 +33,17 @@ class WalkForwardFreshnessTest(unittest.TestCase):
                 ({"as_of": "invalid"}, False),
                 ({"computed_at": now - 9 * 86400}, False),
                 ({"schema_version": 1}, False),
+                ({"point_in_time_universe": False}, False),
+                ({"trades": 99}, False),
+                ({"evidence": {"grade": "VALIDATED"}}, False),
             ]:
                 with self.subTest(overrides=overrides):
                     report = {
                         "strategy_id": sid, "schema_version": walk_forward_service.SCHEMA_VERSION,
-                        "evidence": {"grade": "VALIDATED"}, "computed_at": now,
+                        "point_in_time_universe": True, "trades": 100,
+                        "evidence": {"grade": "VALIDATED", "strategy_id": sid,
+                                     "actionable": True, "sample_size": 100,
+                                     "out_of_sample_count": 100}, "computed_at": now,
                         "as_of": "2026-12-03", "oldest_input_end": "2026-12-03",
                         "newest_input_end": "2026-12-03", **overrides,
                     }

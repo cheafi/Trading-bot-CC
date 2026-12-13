@@ -133,6 +133,8 @@ class RegimeService:
         try:
             import yfinance as yf
 
+            from src.services.market_data import recent_us_closes
+
             for t in tickers:
                 try:
                     data = yf.download(
@@ -143,8 +145,12 @@ class RegimeService:
                         auto_adjust=True,
                     )
                     if data is not None and len(data) > 0:
-                        c_col = "Close" if "Close" in data.columns else "close"
-                        closes[t] = data[c_col].dropna().tolist()
+                        # yfinance.download may wrap single-ticker columns in a MultiIndex.
+                        if getattr(data.columns, "nlevels", 1) == 2:
+                            data = data.xs(t, axis=1, level=-1)
+                        series = recent_us_closes(data)
+                        if not series.empty and series.map(lambda v: 0 < v < float("inf")).all():
+                            closes[t] = series.tolist()
                 except Exception as exc:
                     logger.debug("yfinance fetch %s failed: %s", t, exc)
         except ImportError:

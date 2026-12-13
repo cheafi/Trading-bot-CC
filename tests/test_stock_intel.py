@@ -34,6 +34,8 @@ class TestStockIntelHelpers(unittest.TestCase):
             "trade_plan": {"stop": 95, "target_1r": 110},
         }
         conviction = {"action": "BUY", "why_now": ["Options confirm"]}
+        self.assertNotEqual(_build_unified_decision(dossier, conviction)["label"], "TRADE")
+        dossier["regime"]["verified"] = True
         u = _build_unified_decision(dossier, conviction)
         self.assertEqual(u["label"], "TRADE")
         self.assertEqual(u["stop"], 95)
